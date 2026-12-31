@@ -1,0 +1,154 @@
+/* ---------- Responsive ---------- */
+@media (max-width: 959px) {
+  .room-body.sidebar-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .room-sidebar {
+    position: absolute;
+    z-index: 30;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(100%, 400px);
+    box-shadow: var(--shadow);
+  }
+  .toolbar-status {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .highlighter-hint {
+    display: none;
+  }
+  .viewer-toolbar {
+    padding: 6px 8px;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  /* The toolbar scrolls sideways, which would cut its menus off; pin them to the screen instead. */
+  .viewer-toolbar .menu {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    max-width: none;
+    margin-top: 42px;
+  }
+  .viewer-toolbar .hl-menu {
+    width: 100%;
+  }
+  .viewer-toolbar .hl-list,
+  .viewer-toolbar .toc-list {
+    max-height: 45vh;
+  }
+  .viewer-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .viewer-toolbar .toolbar-status {
+    width: auto;
+    flex-wrap: nowrap;
+  }
+  .viewer-toolbar > * {
+    flex-shrink: 0;
+  }
+  .zoom-value {
+    display: none;
+  }
+  .toasts {
+    top: calc(var(--header-h) + 8px);
+  }
+  .segmented button {
+    width: 28px;
+  }
+  .epub-host {
+    padding: 16px 28px 64px;
+  }
+  .epub-tap {
+    width: 28px;
+  }
+  .paged-scroll {
+    padding: 12px 12px 68px;
+  }
+  .room-header {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .page-nav-dock {
+    bottom: 10px;
+  }
+  .page-nav .viewer-label {
+    max-width: 34vw;
+  }
+  .page-input {
+    width: 42px;
+  }
+  .page-jump {
+    gap: 4px;
+    padding: 0 2px;
+  }
+  .page-nav .icon-btn {
+    min-width: 30px;
+    height: 30px;
+    padding: 0 4px;
+  }
+  .turn-pill {
+    left: 10px;
+    bottom: 10px;
+    gap: 6px;
+    max-width: 30%;
+    padding: 0 6px 0 5px;
+  }
+  .turn-pill:has(.turn-pill-time) .turn-pill-name {
+    display: none;
+  }
+  .text-scroll {
+    padding: 0;
+  }
+  .text-page {
+    border-radius: 0;
+    box-shadow: none;
+    min-height: 100%;
+  }
+  .turn-bar {
+    padding: 8px 10px;
+  }
+  .turn-actions {
+    width: 100%;
+  }
+  .turn-actions .btn {
+    flex: 1;
+  }
+  .brand-name {
+    display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  /* Too narrow for the pill and the page controls side by side. */
+  .turn-pill {
+    bottom: 58px;
+    max-width: 60%;
+  }
+}
+
+/* Touch screens have no hover: tap a message to see its tools. */
+@media (hover: none) {
+  .menu .icon-btn,
+  .plan-item .icon-btn {
+    min-width: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

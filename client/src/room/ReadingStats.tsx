@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReaderStat, RoomState } from '../../../shared/types';
+import type { Attendance, ReaderStat, RoomState } from '../../../shared/types';
 import { Avatar } from '../components/ui';
 import { cx } from '../util';
 import type { RoomApi } from './useRoom';
@@ -77,6 +77,61 @@ export function ReadingStats({ state, room }: { state: RoomState; room: RoomApi 
         <p className="muted small not-yet">
           Hasn't read {scope === 'book' ? 'this book' : 'here'} yet: {notYet.map((m) => m.name).join(', ')}
         </p>
+      )}
+    </section>
+  );
+}
+
+const SHOWN = 8;
+
+/** How many reading sessions each person was around for. */
+export function AttendanceList({ room, readerId }: { room: RoomApi; readerId: string | null }) {
+  const [data, setData] = useState<Attendance | null>(null);
+  const [all, setAll] = useState(false);
+  const { loadAttendance } = room;
+
+  useEffect(() => {
+    let alive = true;
+    loadAttendance()
+      .then((a) => alive && setData(a))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [loadAttendance, readerId]);
+
+  if (!data || data.sessions === 0) return null;
+  const people = all ? data.people : data.people.slice(0, SHOWN);
+  return (
+    <section className="panel-section">
+      <h3 className="section-title">
+        Attendance <span className="count">{data.sessions}</span>
+      </h3>
+      <p className="muted small">
+        {data.sessions} reading session{data.sessions === 1 ? '' : 's'} so far.
+      </p>
+      <ul className="stat-list">
+        {people.map((p) => (
+          <li key={p.userId} className="stat-row">
+            <Avatar id={p.userId} name={p.name} url={p.avatarUrl} size={24} />
+            <div className="stat-main">
+              <div className="stat-line">
+                <span className="clamp-1">{p.name}</span>
+                <span className="muted small tabular">
+                  {p.sessions} of {data.sessions} · {formatReadingTime(p.seconds)}
+                </span>
+              </div>
+              <div className="stat-bar" aria-hidden>
+                <div style={{ width: `${(p.sessions / data.sessions) * 100}%` }} />
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {data.people.length > SHOWN && (
+        <button className="link-btn small" onClick={() => setAll((v) => !v)}>
+          {all ? 'Show fewer' : `Show all ${data.people.length}`}
+        </button>
       )}
     </section>
   );

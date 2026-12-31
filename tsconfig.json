@@ -9,5 +9,5 @@
     "types": ["node", "vite/client"],
     "noEmit": true
   },
-  "include": ["client/src", "server", "shared", "tests", "vite.config.ts", "vitest.config.ts"]
+  "include": ["client/src", "server", "shared", "tests", "vite.config.ts", "vitest.config.ts", "e2e", "playwright.config.ts"]
 }

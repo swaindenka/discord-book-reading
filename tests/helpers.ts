@@ -66,7 +66,7 @@ export async function startServer(overrides: Overrides = {}, existing?: { dir: s
     },
     /** Signs in as a Discord-style user (numeric ID) without going through OAuth. */
     async loginAs(id: string, name: string) {
-      await db.upsertUser({ id, username: name.toLowerCase(), displayName: name, avatarUrl: null, roleAdmin: false, isAdmin: false });
+      await db.upsertUser({ id, username: name.toLowerCase(), displayName: name, avatarUrl: null, roleAdmin: false, isAdmin: false, sessionVersion: 0 });
       const signer = new Signer(config.sessionSecret);
       return `${SESSION_COOKIE}=${signer.sign({ uid: id }, 3600)}`;
     },

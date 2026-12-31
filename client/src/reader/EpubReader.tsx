@@ -4,7 +4,8 @@ import type { Book, Rendition } from 'epubjs';
 import { HIGHLIGHT_COLORS, type Position } from '../../../shared/types';
 import { Spinner } from '../components/ui';
 import { cx } from '../util';
-import type { PageTheme, ReaderHandle, ReaderProps, TocItem } from './types';
+import { breathe, domText, findAll, MAX_HITS } from './search';
+import type { PageTheme, ReaderHandle, ReaderProps, SearchHit, TocItem } from './types';
 import { positionKey } from './types';
 import { rectOf } from './selection';
 
@@ -32,6 +33,26 @@ function flattenToc(items: NavItemLike[], depth = 0, out: TocItem[] = []): TocIt
   return out;
 }
 
+/** What epub.js offers for reading a chapter without showing it (missing from its types). */
+interface SpineSection {
+  href: string;
+  linear: boolean;
+  load(request: unknown): Promise<Element>;
+  unload(): void;
+  cfiFromRange(range: Range): string;
+}
+
+/** The start of a CFI range, as a place to open. */
+function startOf(cfiRange: string) {
+  try {
+    const cfi = new EpubCFI(cfiRange);
+    cfi.collapse(true);
+    return cfi.toString();
+  } catch {
+    return cfiRange;
+  }
+}
+
 const baseName = (href: string) => href.split('#')[0].split('/').pop() ?? href;
 
 export const EpubReader = forwardRef<ReaderHandle, ReaderProps>(function EpubReader(
@@ -52,6 +73,8 @@ export const EpubReader = forwardRef<ReaderHandle, ReaderProps>(function EpubRea
   const sharedSelection = useRef<string | null>(null);
   /** Saved highlights currently drawn: id -> CFI range. */
   const drawn = useRef(new Map<string, string>());
+  /** The marked search result. */
+  const found = useRef<string | null>(null);
 
   const latest = useRef({ target, onNavigate, onMeta, onSelection, cues, toc, onHighlightClick: highlights.onClick });
   latest.current = { target, onNavigate, onMeta, onSelection, cues, toc, onHighlightClick: highlights.onClick };
@@ -148,6 +171,7 @@ export const EpubReader = forwardRef<ReaderHandle, ReaderProps>(function EpubRea
         text: range.toString(),
         rect: rectOf(range, { x: frame?.left ?? 0, y: frame?.top ?? 0 }),
         anchor: { kind: 'cfi', cfiRange },
+        position: currentLocation.current && { ...describe(currentLocation.current), kind: 'cfi', cfi: startOf(cfiRange) },
         label: (currentLocation.current && chapterFor(currentLocation.current.start.href)) || '',
         clear: () => contents.window.getSelection()?.removeAllRanges(),
       });
@@ -266,6 +290,11 @@ export const EpubReader = forwardRef<ReaderHandle, ReaderProps>(function EpubRea
     await renditionRef.current?.prev();
   };
 
+  const open = (cfi: string) => {
+    userNavPending.current = true;
+    void renditionRef.current?.display(cfi).catch(() => {});
+  };
+
   useImperativeHandle(ref, () => ({
     next: () => void goNext(),
     prev: () => void goPrev(),
@@ -276,16 +305,51 @@ export const EpubReader = forwardRef<ReaderHandle, ReaderProps>(function EpubRea
     },
     goToHighlight: (h) => {
       if (h.anchor.kind !== 'cfi' || !renditionRef.current) return;
-      let start = h.anchor.cfiRange;
-      try {
-        const cfi = new EpubCFI(h.anchor.cfiRange);
-        cfi.collapse(true);
-        start = cfi.toString();
-      } catch {
-        /* use the range as is */
+      open(startOf(h.anchor.cfiRange));
+    },
+    position: () => currentLocation.current && describe(currentLocation.current),
+    goTo: (to) => to.kind === 'cfi' && open(to.cfi),
+    goToHit: (hit) => {
+      const rendition = renditionRef.current;
+      if (!rendition) return;
+      if (found.current) {
+        try {
+          rendition.annotations.remove(found.current, 'highlight');
+        } catch {
+          /* not rendered */
+        }
       }
-      userNavPending.current = true;
-      void renditionRef.current.display(start);
+      found.current = hit?.cfi ?? null;
+      if (!hit?.cfi) return;
+      try {
+        rendition.annotations.highlight(hit.cfi, {}, () => {}, 'rr-found', { fill: '#ff922b', 'fill-opacity': '0.5' });
+      } catch {
+        /* range not visible */
+      }
+      open(startOf(hit.cfi));
+    },
+    search: async (query, onHits, signal) => {
+      const book = bookRef.current;
+      if (!book) return;
+      const sections = (book.spine as unknown as { spineItems: SpineSection[] }).spineItems;
+      const hits: SearchHit[] = [];
+      for (const [i, section] of sections.entries()) {
+        if (hits.length >= MAX_HITS) break;
+        const root = await section.load(book.load.bind(book)).catch(() => null);
+        if (signal.aborted) return;
+        if (root) {
+          const { raw, range } = domText(root.querySelector('body') ?? root);
+          const label = chapterFor(section.href) ?? `Section ${i + 1}`;
+          findAll(raw, query, MAX_HITS - hits.length).forEach(({ start, end, before, match, after }, nth) => {
+            const at = range(start, end);
+            if (at) hits.push({ id: `${i}-${nth}`, query, nth, label, cfi: section.cfiFromRange(at), before, match, after });
+          });
+        }
+        onHits([...hits], (i + 1) / sections.length);
+        await breathe();
+        if (signal.aborted) return;
+      }
+      onHits(hits, 1);
     },
   }));
 

@@ -1,10 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { pageBoxes, PointerSurface, useElementSize, usePagedSync } from './paged';
 import { clearDomSelection, rangeToPageRects, rectOf, useSelectionWatcher } from './selection';
-import type { ReaderHandle, ReaderProps, TocItem } from './types';
+import { breathe, findAll, MAX_HITS, rangeOfHit } from './search';
+import type { ReaderHandle, ReaderProps, SearchHit, TocItem } from './types';
 import { Spinner } from '../components/ui';
 import { cx } from '../util';
 
@@ -37,6 +38,12 @@ async function resolveOutline(doc: PDFDocumentProxy): Promise<TocItem[]> {
   return items;
 }
 
+/** The page's text as its text layer will hold it: line ends become line breaks. */
+async function pageText(page: PDFPageProxy) {
+  const { items } = await page.getTextContent();
+  return items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+}
+
 export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReader(
   { book, data, src, target, prefs, onNavigate, onMeta, onError, onSelection, cues, highlights },
   ref,
@@ -49,9 +56,15 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
   const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
   const [toc, setToc] = useState<TocItem[]>([]);
   const [loadProgress, setLoadProgress] = useState(0);
+  /** The search result being shown, and where it is on the page. */
+  const [found, setFound] = useState<SearchHit | null>(null);
+  const [foundBoxes, setFoundBoxes] = useState<[number, number, number, number][]>([]);
+  /** Counts finished page renders, so the mark is placed again after zooming. */
+  const [rendered, setRendered] = useState(0);
+  const revealed = useRef<SearchHit | null>(null);
   const size = useElementSize(scrollRef);
   const pageCount = doc?.numPages ?? 0;
-  const { page, goToPage, markRendered, onScroll } = usePagedSync({ pageCount, target, onNavigate, scrollRef });
+  const { page, goToPage, markRendered, onScroll, position, goTo, revealRange } = usePagedSync({ pageCount, target, onNavigate, scrollRef });
 
   useImperativeHandle(
     ref,
@@ -63,8 +76,33 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
       goToHighlight: (h) => {
         if (h.anchor.kind === 'rects') goToPage(h.anchor.page, h.anchor.rects[0]?.[1]);
       },
+      position,
+      goTo,
+      goToHit: (hit) => {
+        revealed.current = null;
+        setFoundBoxes([]);
+        setFound(hit);
+        if (hit?.page) goToPage(hit.page);
+      },
+      search: async (query, onHits, signal) => {
+        if (!doc) return;
+        const hits: SearchHit[] = [];
+        for (let n = 1; n <= doc.numPages && hits.length < MAX_HITS; n++) {
+          const pdfPage = await doc.getPage(n);
+          const text = await pageText(pdfPage);
+          if (signal.aborted) return;
+          findAll(text, query, MAX_HITS - hits.length).forEach(({ before, match, after }, nth) =>
+            hits.push({ id: `${n}-${nth}`, query, nth, label: `Page ${n}`, page: n, before, match, after }),
+          );
+          if (n % 5 === 0 || n === doc.numPages) {
+            onHits([...hits], n / doc.numPages);
+            await breathe();
+          }
+        }
+        onHits([...hits], 1);
+      },
     }),
-    [goToPage, page],
+    [goToPage, page, position, goTo, doc],
   );
 
   // Text selected on the page: offer a dictionary look-up or a highlight.
@@ -76,6 +114,7 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
       text: range.toString(),
       rect: rectOf(range),
       anchor: rects.length ? { kind: 'rects', page, rects } : null,
+      position: position(),
       label: `Page ${page}`,
       clear: clearDomSelection,
     });
@@ -162,7 +201,12 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
         textLayer = new pdfjs.TextLayer({ textContentSource: pdfPage.streamTextContent(), container: layer, viewport });
         await textLayer.render().catch(() => {});
       }
-      if (!cancelled) requestAnimationFrame(() => markRendered(page));
+      if (cancelled) return;
+      requestAnimationFrame(() => {
+        if (cancelled) return;
+        markRendered(page);
+        setRendered((n) => n + 1);
+      });
     })().catch((err: Error) => {
       if (!cancelled && err?.name !== 'RenderingCancelledException') console.warn('PDF render failed', err);
     });
@@ -172,6 +216,20 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
       textLayer?.cancel();
     };
   }, [doc, page, size.width, fitHeight, prefs.fit, prefs.zoom, markRendered]);
+
+  // Mark the search result once its page is drawn, and scroll to it the first time.
+  useEffect(() => {
+    const layer = textLayerRef.current;
+    const surface = pageRef.current;
+    if (!found || found.page !== page || !rendered || !layer || !surface) return setFoundBoxes([]);
+    const range = rangeOfHit(layer, found);
+    if (!range) return;
+    setFoundBoxes(rangeToPageRects(range, surface));
+    if (revealed.current !== found) {
+      revealed.current = found;
+      revealRange(range);
+    }
+  }, [found, page, rendered, revealRange]);
 
   return (
     <div className={cx('paged-scroll', `page-theme-${prefs.theme}`)} ref={scrollRef} onScroll={onScroll}>
@@ -195,6 +253,9 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
       >
         <div className="pdf-canvas" ref={canvasHost} />
         <div className="textLayer" ref={textLayerRef} />
+        {foundBoxes.map(([x, y, w, h], i) => (
+          <div key={i} className="found-box" style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }} aria-hidden />
+        ))}
       </PointerSurface>
     </div>
   );

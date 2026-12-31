@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { BookOpen, LogIn, Users, ListOrdered, MessageSquare } from 'lucide-react';
+import { inDiscord, signInThroughDiscord } from '../activity';
 import { api } from '../api';
 import { navigate, useDocumentTitle, useLocation } from '../router';
 import { useSession } from '../session';
@@ -29,6 +30,19 @@ export function LoginPage() {
   useEffect(() => {
     if (user) navigate(returnTo, { replace: true });
   }, [user, returnTo]);
+
+  const activityLogin = async () => {
+    setBusy(true);
+    setDevError(null);
+    try {
+      await signInThroughDiscord(config);
+      await refresh();
+    } catch (err) {
+      setDevError(err instanceof Error ? err.message : 'Discord sign-in failed. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const devLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -74,7 +88,15 @@ export function LoginPage() {
           </div>
         )}
 
-        {config.discordLogin && (
+        {inDiscord && (
+          <>
+            <button className="btn discord block" onClick={activityLogin} disabled={busy}>
+              <LogIn size={18} aria-hidden /> Continue with Discord
+            </button>
+            {devError && <div className="alert error small">{devError}</div>}
+          </>
+        )}
+        {config.discordLogin && !inDiscord && (
           <a className="btn discord block" href={`/auth/discord?returnTo=${encodeURIComponent(returnTo)}`}>
             <LogIn size={18} aria-hidden /> Continue with Discord
           </a>

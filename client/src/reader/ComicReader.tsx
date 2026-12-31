@@ -20,7 +20,7 @@ export const ComicReader = forwardRef<ReaderHandle, ReaderProps>(function ComicR
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const size = useElementSize(scrollRef);
   const pageCount = entries?.length ?? 0;
-  const { page, goToPage, markRendered, onScroll } = usePagedSync({ pageCount, target, onNavigate, scrollRef });
+  const { page, goToPage, markRendered, onScroll, position, goTo } = usePagedSync({ pageCount, target, onNavigate, scrollRef });
 
   useImperativeHandle(
     ref,
@@ -28,11 +28,13 @@ export const ComicReader = forwardRef<ReaderHandle, ReaderProps>(function ComicR
       next: () => goToPage(page + 1),
       prev: () => goToPage(page - 1),
       goToPage,
+      position,
+      goTo,
       goToHighlight: (h) => {
         if (h.anchor.kind === 'rects') goToPage(h.anchor.page, h.anchor.rects[0]?.[1]);
       },
     }),
-    [goToPage, page],
+    [goToPage, page, position, goTo],
   );
 
   useEffect(() => {
@@ -109,7 +111,7 @@ export const ComicReader = forwardRef<ReaderHandle, ReaderProps>(function ComicR
           className="comic-page"
           style={display ?? undefined}
           highlights={pageBoxes(highlights.items, page)}
-        onHighlightClick={highlights.onClick}
+          onHighlightClick={highlights.onClick}
           draw={{
             enabled: highlights.drawing,
             color: highlights.color,

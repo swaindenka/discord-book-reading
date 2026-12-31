@@ -1,8 +1,7 @@
-import path from 'node:path';
 import { config } from './config.js';
 import { Database } from './db.js';
 import { createApp } from './app.js';
-import { DatabaseStorage, LocalStorage, type BookStorage } from './storage.js';
+import { createStorage } from './storage.js';
 
 async function main() {
   if (!config.discord.enabled && !config.devLogin) {
@@ -14,10 +13,12 @@ async function main() {
   }
 
   const db = await Database.open(config.database.url, config.database.authToken);
-  const storage: BookStorage =
-    config.storageDriver === 'database' ? new DatabaseStorage(db) : new LocalStorage(path.join(config.dataDir, 'books'));
+  const storage = createStorage(config, db);
 
   const app = createApp({ config, db, storage });
+  app.housekeeping.start();
+  // One failed background task shouldn't end everybody's reading session.
+  process.on('unhandledRejection', (reason) => app.errors.record('server', reason));
   app.http.listen(config.port, config.host, () => {
     console.log(`[startup] ${config.appName} listening on http://${config.host}:${config.port}`);
     console.log(`[startup] Public URL: ${config.publicUrl}`);

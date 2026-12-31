@@ -117,7 +117,7 @@ describe('reading stats', () => {
     // History: Alice read 10 min, Bob 2 min and passed once.
     const now = Date.now();
     const add = (userId: string, name: string, minutes: number, reason: string, i: number) =>
-      server.db.addTurn({ id: `t${i}`, roomId, bookId, userId, userName: name, startedAt: now - minutes * 60_000 - 1000, endedAt: now - 1000, reason });
+      server.db.addTurn({ id: `t${i}`, roomId, bookId, userId, userName: name, startedAt: now - minutes * 60_000 - 1000, endedAt: now - 1000, activeMs: minutes * 60_000, reason });
     await add(ALICE, 'Alice', 10, 'finished', 1);
     await add(BOB, 'Bob', 2, 'finished', 2);
     await add(BOB, 'Bob', 0, 'passed', 3);

@@ -1,10 +1,11 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { marked, type Token, type TokensList } from 'marked';
 import DOMPurify from 'dompurify';
 import { HIGHLIGHT_COLORS, type HighlightColor } from '../../../shared/types';
 import { usePagedSync } from './paged';
 import { clearDomSelection, rangeFromOffsets, rectOf, textOffsets, useSelectionWatcher } from './selection';
-import type { ReaderHandle, ReaderProps, TocItem } from './types';
+import { breathe, domText, findAll, MAX_HITS, rangeOfHit } from './search';
+import type { ReaderHandle, ReaderProps, SearchHit, TocItem } from './types';
 import { cx } from '../util';
 
 const PAGE_CHARS = 3200;
@@ -106,11 +107,13 @@ export const TextReader = forwardRef<ReaderHandle, ReaderProps>(function TextRea
 ) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  /** The search result being shown. */
+  const [found, setFound] = useState<SearchHit | null>(null);
   const { pages, toc } = useMemo(() => {
     const text = decode(data);
     return book.format === 'md' ? markdownPages(text) : plainTextPages(text);
   }, [data, book.format]);
-  const { page, goToPage, markRendered, onScroll } = usePagedSync({ pageCount: pages.length, target, onNavigate, scrollRef });
+  const { page, goToPage, markRendered, onScroll, position, goTo, revealRange } = usePagedSync({ pageCount: pages.length, target, onNavigate, scrollRef });
 
   useImperativeHandle(
     ref,
@@ -128,8 +131,30 @@ export const TextReader = forwardRef<ReaderHandle, ReaderProps>(function TextRea
         const range = articleRef.current && rangeFromOffsets(articleRef.current, h.anchor.start, h.anchor.end);
         range?.startContainer.parentElement?.scrollIntoView({ block: 'center' });
       },
+      position,
+      goTo,
+      goToHit: (hit) => {
+        setFound(hit);
+        if (hit?.page) goToPage(hit.page);
+      },
+      search: async (query, onHits, signal) => {
+        const hits: SearchHit[] = [];
+        for (let i = 0; i < pages.length && hits.length < MAX_HITS; i++) {
+          // Parsed the same way as the page on screen, so match numbers agree.
+          const { body } = new DOMParser().parseFromString(pages[i], 'text/html');
+          findAll(domText(body).raw, query, MAX_HITS - hits.length).forEach(({ before, match, after }, nth) =>
+            hits.push({ id: `${i}-${nth}`, query, nth, label: `Page ${i + 1}`, page: i + 1, before, match, after }),
+          );
+          if (i % 20 === 19) {
+            onHits([...hits], (i + 1) / pages.length);
+            await breathe();
+            if (signal.aborted) return;
+          }
+        }
+        onHits(hits, 1);
+      },
     }),
-    [goToPage, page],
+    [goToPage, page, position, goTo, pages],
   );
 
   useSelectionWatcher(articleRef, (range) => {
@@ -140,6 +165,7 @@ export const TextReader = forwardRef<ReaderHandle, ReaderProps>(function TextRea
       text: range.toString(),
       rect: rectOf(range),
       anchor: offsets ? { kind: 'text', page, ...offsets } : null,
+      position: position(),
       label: `Page ${page}`,
       clear: clearDomSelection,
     });
@@ -190,7 +216,7 @@ export const TextReader = forwardRef<ReaderHandle, ReaderProps>(function TextRea
 
   useEffect(
     () => () => {
-      if (supportsHighlights) COLOR_NAMES.forEach((color) => CSS.highlights.delete(`rr-${color}`));
+      if (supportsHighlights) [...COLOR_NAMES, 'found'].forEach((name) => CSS.highlights.delete(`rr-${name}`));
     },
     [],
   );
@@ -202,6 +228,21 @@ export const TextReader = forwardRef<ReaderHandle, ReaderProps>(function TextRea
   useLayoutEffect(() => {
     markRendered(page);
   }, [page, prefs.fontScale, markRendered]);
+
+  // Mark the search result and scroll to it.
+  useLayoutEffect(() => {
+    const article = articleRef.current;
+    if (supportsHighlights) CSS.highlights.delete('rr-found');
+    if (!article || !found || found.page !== page) return;
+    const range = rangeOfHit(article, found);
+    if (!range) return;
+    if (supportsHighlights) {
+      const mark = new Highlight(range);
+      mark.priority = 1;
+      CSS.highlights.set('rr-found', mark);
+    }
+    revealRange(range);
+  }, [found, page, revealRange]);
 
   return (
     <div className={cx('paged-scroll text-scroll', `page-theme-${prefs.theme}`)} ref={scrollRef} onScroll={onScroll}>

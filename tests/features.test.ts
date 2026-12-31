@@ -51,7 +51,7 @@ describe('site admins by user ID', () => {
 
     // The new admin moderates a room they don't own, but can't manage admins.
     expect((await emit(helperSocket, 'mod:action', { type: 'queue.shuffle' })).ok).toBe(true);
-    expect((await server.fetch('/api/admins', helper, json({ userId: '214716433790140416' }))).status).toBe(403);
+    expect((await server.fetch('/api/admins', helper, json({ userId: '123456789012345678' }))).status).toBe(403);
     expect((await server.fetch('/api/admins', helper)).status).toBe(200);
 
     // Root admins from the config can't be removed in the app.

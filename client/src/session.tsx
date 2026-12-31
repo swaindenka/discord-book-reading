@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { AppConfig, PublicUser } from '../../shared/types';
 import { api } from './api';
+import { inDiscord, openLinksThroughDiscord, signInThroughDiscord } from './activity';
 import { disconnectSocket } from './socket';
 
 interface Session {
@@ -28,8 +29,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.config(), refresh()])
-      .then(([cfg]) => setConfig(cfg))
+    Promise.all([api.config(), api.me()])
+      .then(async ([cfg, { user: me }]) => {
+        if (inDiscord) {
+          openLinksThroughDiscord(cfg);
+          // Discord already knows who this is. If it fails, the sign-in page offers another try.
+          if (!me) {
+            await signInThroughDiscord(cfg).then(refresh, () => {});
+            return setConfig(cfg);
+          }
+        }
+        setUser(me);
+        setConfig(cfg);
+      })
       .catch(() => setError('Could not reach the server. It may be waking up — try again in a minute.'));
   }, [refresh]);
 

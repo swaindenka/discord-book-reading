@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InValue, type Row } from '@libsql/client';
 import type {
+  Bookmark,
   BookFormat,
   BookHighlight,
   ChatMessage,
@@ -22,6 +23,8 @@ export interface UserRecord {
   roleAdmin: boolean;
   /** Effective site-admin flag; kept up to date by UserCache. */
   isAdmin: boolean;
+  /** Raised by "sign out everywhere"; cookies with an older number stop working. */
+  sessionVersion: number;
 }
 
 export interface TurnRecord {
@@ -32,7 +35,25 @@ export interface TurnRecord {
   userName: string;
   startedAt: number;
   endedAt: number;
+  /** Time the reader was actually connected, without outages. */
+  activeMs: number;
   reason: string;
+}
+
+export interface AttendanceRow {
+  userId: string;
+  userName: string;
+  sessions: number;
+  ms: number;
+}
+
+export interface ErrorRow {
+  id: string;
+  source: string;
+  message: string;
+  detail: string;
+  count: number;
+  lastAt: number;
 }
 
 export interface TurnStatRow {
@@ -54,8 +75,14 @@ export interface PersistedTurnState {
   queue: string[];
   reader: string | null;
   turnStartedAt: number | null;
+  /** Connected reading time of the current turn so far. */
+  turnMs: number;
+  /** The reading session in progress (or the latest one), for attendance. */
+  session: { id: string; lastAt: number } | null;
   moderators: string[];
   banned: string[];
+  /** Private rooms: people who joined through the invite link. */
+  guests: string[];
 }
 
 export interface RoomRecord {
@@ -66,6 +93,8 @@ export interface RoomRecord {
   activeBookId: string | null;
   /** Discord webhook for channel notifications. Secret: never sent to browsers. */
   webhookUrl: string | null;
+  /** Secret part of a private room's invite link. */
+  inviteCode: string;
   settings: RoomSettings;
   state: PersistedTurnState;
   createdAt: number;
@@ -165,12 +194,67 @@ const SCHEMA = [
     reason TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_turns_room ON turns(room_id, ended_at)`,
+  `CREATE TABLE IF NOT EXISTS attendance (
+    session_id TEXT NOT NULL,
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_attendance_room ON attendance(room_id)`,
+  `CREATE TABLE IF NOT EXISTS bookmarks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    book_id TEXT NOT NULL,
+    position TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    quote TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id, user_id)`,
+  `CREATE TABLE IF NOT EXISTS error_log (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 1,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS dictionary_cache (
     key TEXT PRIMARY KEY,
     data TEXT,
     fetched_at INTEGER NOT NULL
   )`,
 ];
+
+/** Columns added after the first release: [table, column, definition]. */
+const ADDED_COLUMNS: [string, string, string][] = [
+  ['books', 'author', 'TEXT'],
+  ['books', 'page_count', 'INTEGER'],
+  ['rooms', 'webhook_url', 'TEXT'],
+  ['rooms', 'invite_code', 'TEXT'],
+  ['users', 'session_version', 'INTEGER NOT NULL DEFAULT 0'],
+  ['turns', 'active_ms', 'INTEGER'],
+  ['messages', 'reply_to', 'TEXT'],
+  ['messages', 'edited_at', 'INTEGER'],
+  ['highlights', 'note', "TEXT NOT NULL DEFAULT ''"],
+];
+
+/** Every table with data worth backing up, in the order they are restored. */
+export const DATA_TABLES = [
+  'users',
+  'rooms',
+  'books',
+  'messages',
+  'site_admins',
+  'highlights',
+  'turns',
+  'attendance',
+  'bookmarks',
+] as const;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== 'string' || !value) return fallback;
@@ -192,6 +276,7 @@ function rowToUser(row: Row): UserRecord {
     avatarUrl: str(row.avatar_url),
     roleAdmin: num(row.is_admin) === 1,
     isAdmin: num(row.is_admin) === 1,
+    sessionVersion: num(row.session_version),
   };
 }
 
@@ -203,6 +288,7 @@ function rowToHighlight(row: Row): BookHighlight {
     anchor: parseJson<HighlightAnchor>(row.anchor, { kind: 'text', page: 1, start: 0, end: 0 }),
     text: String(row.text ?? ''),
     label: String(row.label ?? ''),
+    note: String(row.note ?? ''),
     createdBy: String(row.created_by),
     createdByName: String(row.created_by_name),
     createdAt: num(row.created_at),
@@ -218,13 +304,17 @@ function rowToRoom(row: Row): RoomRecord {
     ownerId: String(row.owner_id),
     activeBookId: str(row.active_book_id),
     webhookUrl: str(row.webhook_url),
+    inviteCode: String(row.invite_code ?? ''),
     settings: { ...DEFAULT_ROOM_SETTINGS, ...parseJson<Partial<RoomSettings>>(row.settings, {}) },
     state: {
       queue: Array.isArray(state.queue) ? state.queue : [],
       reader: typeof state.reader === 'string' ? state.reader : null,
       turnStartedAt: typeof state.turnStartedAt === 'number' ? state.turnStartedAt : null,
+      turnMs: typeof state.turnMs === 'number' ? state.turnMs : 0,
+      session: state.session && typeof state.session.id === 'string' ? state.session : null,
       moderators: Array.isArray(state.moderators) ? state.moderators : [],
       banned: Array.isArray(state.banned) ? state.banned : [],
+      guests: Array.isArray(state.guests) ? state.guests : [],
     },
     createdAt: num(row.created_at),
     updatedAt: num(row.updated_at),
@@ -247,8 +337,22 @@ function rowToBook(row: Row): BookRecord {
   };
 }
 
+/** Shortens a quoted message to one line. */
+export function excerpt(body: string) {
+  const line = body.replace(/\s+/g, ' ').trim();
+  return line.length > 140 ? `${line.slice(0, 139)}…` : line;
+}
+
 function rowToMessage(row: Row): ChatMessage {
   return {
+    replyTo: row.reply_to
+      ? {
+          id: String(row.reply_to),
+          authorName: str(row.quoted_author),
+          excerpt: row.quoted_body ? excerpt(String(row.quoted_body)) : '',
+        }
+      : null,
+    editedAt: row.edited_at ? num(row.edited_at) : null,
     id: String(row.id),
     kind: row.kind === 'system' ? 'system' : 'user',
     userId: str(row.user_id),
@@ -274,13 +378,19 @@ export class Database {
 
   async migrate() {
     await this.client.batch(SCHEMA, 'write');
-    // Columns added after the first release.
-    const bookColumns = (await this.all('PRAGMA table_info(books)')).map((r) => String(r.name));
-    if (!bookColumns.includes('author')) await this.run('ALTER TABLE books ADD COLUMN author TEXT');
-    if (!bookColumns.includes('page_count')) await this.run('ALTER TABLE books ADD COLUMN page_count INTEGER');
-    const roomColumns = (await this.all('PRAGMA table_info(rooms)')).map((r) => String(r.name));
-    if (!roomColumns.includes('webhook_url')) await this.run('ALTER TABLE rooms ADD COLUMN webhook_url TEXT');
+    const tables = [...new Set(ADDED_COLUMNS.map(([table]) => table))];
+    const existing = new Map(await Promise.all(tables.map(async (t) => [t, new Set(await this.columns(t))] as const)));
+    for (const [table, column, definition] of ADDED_COLUMNS) {
+      if (!existing.get(table)!.has(column)) await this.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+    // Rooms from before private rooms existed get an invite code too.
+    await this.run("UPDATE rooms SET invite_code = lower(hex(randomblob(9))) WHERE invite_code IS NULL OR invite_code = ''");
     await this.cleanupImportedNames();
+  }
+
+  /** Column names of a table. */
+  async columns(table: string): Promise<string[]> {
+    return (await this.all(`PRAGMA table_info(${table})`)).map((r) => String(r.name));
   }
 
   /**
@@ -349,18 +459,24 @@ export class Database {
     return rows.map(rowToUser);
   }
 
+  /** Invalidates every session cookie of a user. */
+  async bumpSessionVersion(id: string): Promise<void> {
+    await this.run('UPDATE users SET session_version = session_version + 1 WHERE id = ?', [id]);
+  }
+
   // ---- rooms ---------------------------------------------------------------
 
   async createRoom(room: RoomRecord): Promise<void> {
     await this.run(
-      `INSERT INTO rooms (id, name, description, owner_id, active_book_id, settings, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO rooms (id, name, description, owner_id, active_book_id, invite_code, settings, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         room.id,
         room.name,
         room.description,
         room.ownerId,
         room.activeBookId,
+        room.inviteCode,
         JSON.stringify(room.settings),
         JSON.stringify(room.state),
         room.createdAt,
@@ -371,13 +487,16 @@ export class Database {
 
   async saveRoom(room: RoomRecord): Promise<void> {
     await this.run(
-      `UPDATE rooms SET name = ?, description = ?, active_book_id = ?, webhook_url = ?, settings = ?, state = ?, updated_at = ?
+      `UPDATE rooms SET name = ?, description = ?, owner_id = ?, active_book_id = ?, webhook_url = ?, invite_code = ?,
+         settings = ?, state = ?, updated_at = ?
        WHERE id = ?`,
       [
         room.name,
         room.description,
+        room.ownerId,
         room.activeBookId,
         room.webhookUrl,
+        room.inviteCode,
         JSON.stringify(room.settings),
         JSON.stringify(room.state),
         room.updatedAt,
@@ -434,6 +553,8 @@ export class Database {
         { sql: 'DELETE FROM messages WHERE room_id = ?', args: [id] },
         { sql: 'DELETE FROM highlights WHERE room_id = ?', args: [id] },
         { sql: 'DELETE FROM turns WHERE room_id = ?', args: [id] },
+        { sql: 'DELETE FROM attendance WHERE room_id = ?', args: [id] },
+        { sql: 'DELETE FROM bookmarks WHERE book_id IN (SELECT id FROM books WHERE room_id = ?)', args: [id] },
         { sql: 'DELETE FROM books WHERE room_id = ?', args: [id] },
         { sql: 'DELETE FROM rooms WHERE id = ?', args: [id] },
       ],
@@ -480,9 +601,9 @@ export class Database {
 
   async addTurn(turn: TurnRecord): Promise<void> {
     await this.run(
-      `INSERT INTO turns (id, room_id, book_id, user_id, user_name, started_at, ended_at, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [turn.id, turn.roomId, turn.bookId, turn.userId, turn.userName, turn.startedAt, turn.endedAt, turn.reason],
+      `INSERT INTO turns (id, room_id, book_id, user_id, user_name, started_at, ended_at, active_ms, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [turn.id, turn.roomId, turn.bookId, turn.userId, turn.userName, turn.startedAt, turn.endedAt, turn.activeMs, turn.reason],
     );
   }
 
@@ -492,7 +613,7 @@ export class Database {
       `SELECT user_id, MAX(user_name) AS user_name,
          SUM(CASE WHEN reason = 'passed' THEN 0 ELSE 1 END) AS turns,
          SUM(CASE WHEN reason = 'passed' THEN 1 ELSE 0 END) AS passes,
-         SUM(CASE WHEN reason = 'passed' THEN 0 ELSE ended_at - started_at END) AS ms,
+         SUM(CASE WHEN reason = 'passed' THEN 0 ELSE COALESCE(active_ms, ended_at - started_at) END) AS ms,
          MAX(CASE WHEN reason = 'passed' THEN NULL ELSE ended_at END) AS last_read
        FROM turns WHERE room_id = ? AND (? IS NULL OR book_id = ?)
        GROUP BY user_id`,
@@ -508,9 +629,115 @@ export class Database {
     }));
   }
 
-  async lastTurnEnd(roomId: string): Promise<number | null> {
-    const [row] = await this.all('SELECT MAX(ended_at) AS last FROM turns WHERE room_id = ?', [roomId]);
-    return row?.last === null || row?.last === undefined ? null : num(row.last);
+  // ---- attendance ----------------------------------------------------------------
+
+  /** Adds present time per person to a reading session. */
+  async addAttendance(sessionId: string, roomId: string, people: { userId: string; userName: string; ms: number }[]) {
+    if (!people.length) return;
+    await this.client.batch(
+      people.map((p) => ({
+        sql: `INSERT INTO attendance (session_id, room_id, user_id, user_name, ms) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(session_id, user_id) DO UPDATE SET ms = ms + excluded.ms, user_name = excluded.user_name`,
+        args: [sessionId, roomId, p.userId, p.userName, Math.round(p.ms)],
+      })),
+      'write',
+    );
+  }
+
+  /** Counts sessions where someone was present for at least `minMs`. */
+  async attendance(roomId: string, minMs: number): Promise<{ sessions: number; people: AttendanceRow[] }> {
+    const [total] = await this.all('SELECT COUNT(DISTINCT session_id) AS n FROM attendance WHERE room_id = ? AND ms >= ?', [roomId, minMs]);
+    const rows = await this.all(
+      `SELECT user_id, MAX(user_name) AS user_name, COUNT(*) AS sessions, SUM(ms) AS ms
+       FROM attendance WHERE room_id = ? AND ms >= ? GROUP BY user_id ORDER BY sessions DESC, ms DESC LIMIT 200`,
+      [roomId, minMs],
+    );
+    return {
+      sessions: num(total?.n),
+      people: rows.map((r) => ({ userId: String(r.user_id), userName: String(r.user_name), sessions: num(r.sessions), ms: num(r.ms) })),
+    };
+  }
+
+  // ---- personal bookmarks -----------------------------------------------------------
+
+  async listBookmarks(userId: string, bookId: string): Promise<Bookmark[]> {
+    const rows = await this.all('SELECT * FROM bookmarks WHERE book_id = ? AND user_id = ? ORDER BY created_at ASC', [bookId, userId]);
+    return rows.map((row) => ({
+      id: String(row.id),
+      bookId: String(row.book_id),
+      position: parseJson<Position>(row.position, { kind: 'page', page: 1 }),
+      label: String(row.label ?? ''),
+      quote: String(row.quote ?? ''),
+      note: String(row.note ?? ''),
+      createdAt: num(row.created_at),
+    }));
+  }
+
+  async addBookmark(userId: string, b: Bookmark): Promise<void> {
+    await this.run(
+      'INSERT INTO bookmarks (id, user_id, book_id, position, label, quote, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [b.id, userId, b.bookId, JSON.stringify(b.position), b.label, b.quote, b.note, b.createdAt],
+    );
+  }
+
+  /** Both only touch the user's own bookmarks; false means there was none with that ID. */
+  async updateBookmarkNote(userId: string, id: string, note: string): Promise<boolean> {
+    return (await this.run('UPDATE bookmarks SET note = ? WHERE id = ? AND user_id = ?', [note, id, userId])).rowsAffected > 0;
+  }
+
+  async deleteBookmark(userId: string, id: string): Promise<boolean> {
+    return (await this.run('DELETE FROM bookmarks WHERE id = ? AND user_id = ?', [id, userId])).rowsAffected > 0;
+  }
+
+  // ---- storage use --------------------------------------------------------------------
+
+  async storageUse(userId?: string): Promise<{ total: number; mine: number; books: number; rooms: number }> {
+    const [row] = await this.all(
+      `SELECT COALESCE(SUM(size), 0) AS total, COUNT(*) AS books,
+         COALESCE(SUM(CASE WHEN uploaded_by = ? THEN size ELSE 0 END), 0) AS mine,
+         (SELECT COUNT(*) FROM rooms) AS rooms
+       FROM books`,
+      [userId ?? ''],
+    );
+    return { total: num(row?.total), mine: num(row?.mine), books: num(row?.books), rooms: num(row?.rooms) };
+  }
+
+  /** Storage keys of all books, to tell leftovers apart from real files. */
+  async storageKeys(): Promise<Set<string>> {
+    return new Set((await this.all('SELECT storage_key FROM books')).map((r) => String(r.storage_key)));
+  }
+
+  // ---- error log ------------------------------------------------------------------------
+
+  async logError(e: { id: string; source: string; message: string; detail: string }): Promise<void> {
+    const now = Date.now();
+    await this.run(
+      `INSERT INTO error_log (id, source, message, detail, count, first_at, last_at) VALUES (?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET count = count + 1, detail = excluded.detail, last_at = excluded.last_at`,
+      [e.id, e.source, e.message, e.detail, now, now],
+    );
+  }
+
+  async listErrors(limit = 50): Promise<ErrorRow[]> {
+    const rows = await this.all('SELECT * FROM error_log ORDER BY last_at DESC LIMIT ?', [limit]);
+    return rows.map((r) => ({
+      id: String(r.id),
+      source: String(r.source),
+      message: String(r.message),
+      detail: String(r.detail ?? ''),
+      count: num(r.count),
+      lastAt: num(r.last_at),
+    }));
+  }
+
+  async clearErrors(): Promise<void> {
+    await this.run('DELETE FROM error_log');
+  }
+
+  /** Drops errors nobody has seen again for a while and stale dictionary answers. */
+  async pruneLogs(now = Date.now()): Promise<void> {
+    await this.run('DELETE FROM error_log WHERE last_at < ?', [now - 30 * 86_400_000]);
+    await this.run('DELETE FROM dictionary_cache WHERE fetched_at < ?', [now - 180 * 86_400_000]);
   }
 
   async updateBookDetails(id: string, title: string, author: string | null): Promise<void> {
@@ -525,6 +752,7 @@ export class Database {
     await this.client.batch(
       [
         { sql: 'DELETE FROM highlights WHERE book_id = ?', args: [id] },
+        { sql: 'DELETE FROM bookmarks WHERE book_id = ?', args: [id] },
         { sql: 'DELETE FROM books WHERE id = ?', args: [id] },
       ],
       'write',
@@ -540,10 +768,14 @@ export class Database {
 
   async addHighlight(roomId: string, h: BookHighlight): Promise<void> {
     await this.run(
-      `INSERT INTO highlights (id, book_id, room_id, color, anchor, text, label, created_by, created_by_name, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [h.id, h.bookId, roomId, h.color, JSON.stringify(h.anchor), h.text, h.label, h.createdBy, h.createdByName, h.createdAt],
+      `INSERT INTO highlights (id, book_id, room_id, color, anchor, text, label, note, created_by, created_by_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [h.id, h.bookId, roomId, h.color, JSON.stringify(h.anchor), h.text, h.label, h.note, h.createdBy, h.createdByName, h.createdAt],
     );
+  }
+
+  async updateHighlightNote(id: string, note: string): Promise<void> {
+    await this.run('UPDATE highlights SET note = ? WHERE id = ?', [note, id]);
   }
 
   async deleteHighlight(id: string): Promise<void> {
@@ -603,6 +835,21 @@ export class Database {
     });
   }
 
+  /** Summary of a stored file's pieces: `smallestInner` is the smallest one that isn't the last. */
+  async chunkLayout(storageKey: string): Promise<{ count: number; bytes: number; smallestInner: number | null }> {
+    const [row] = await this.all(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(length(data)), 0) AS bytes,
+         MIN(CASE WHEN idx < (SELECT MAX(idx) FROM book_chunks WHERE storage_key = ?) THEN length(data) END) AS smallest_inner
+       FROM book_chunks WHERE storage_key = ?`,
+      [storageKey, storageKey],
+    );
+    return { count: num(row?.n), bytes: num(row?.bytes), smallestInner: row?.smallest_inner == null ? null : num(row.smallest_inner) };
+  }
+
+  async chunkKeys(): Promise<string[]> {
+    return (await this.all('SELECT DISTINCT storage_key FROM book_chunks')).map((r) => String(r.storage_key));
+  }
+
   async deleteChunks(storageKey: string): Promise<void> {
     await this.run('DELETE FROM book_chunks WHERE storage_key = ?', [storageKey]);
   }
@@ -611,8 +858,8 @@ export class Database {
 
   async addMessage(roomId: string, message: ChatMessage): Promise<void> {
     await this.run(
-      `INSERT INTO messages (id, room_id, kind, user_id, author_name, author_avatar, body, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (id, room_id, kind, user_id, author_name, author_avatar, body, reply_to, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         message.id,
         roomId,
@@ -621,6 +868,7 @@ export class Database {
         message.authorName,
         message.authorAvatar,
         message.body,
+        message.replyTo?.id ?? null,
         message.createdAt,
       ],
     );
@@ -628,8 +876,22 @@ export class Database {
 
   async recentMessages(roomId: string, limit: number): Promise<ChatMessage[]> {
     const rows = await this.all(
-      'SELECT * FROM messages WHERE room_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      `SELECT m.*, q.author_name AS quoted_author, q.body AS quoted_body
+       FROM messages m LEFT JOIN messages q ON q.id = m.reply_to
+       WHERE m.room_id = ? ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
       [roomId, limit],
+    );
+    return rows.map(rowToMessage).reverse();
+  }
+
+  /** The `limit` messages just before `beforeId`, oldest first. */
+  async olderMessages(roomId: string, beforeId: string, limit: number): Promise<ChatMessage[]> {
+    const rows = await this.all(
+      `SELECT m.*, q.author_name AS quoted_author, q.body AS quoted_body
+       FROM messages m JOIN messages b ON b.id = ? AND b.room_id = m.room_id LEFT JOIN messages q ON q.id = m.reply_to
+       WHERE m.room_id = ? AND (m.created_at < b.created_at OR (m.created_at = b.created_at AND m.rowid < b.rowid))
+       ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
+      [beforeId, roomId, limit],
     );
     return rows.map(rowToMessage).reverse();
   }
@@ -637,6 +899,10 @@ export class Database {
   async getMessage(id: string): Promise<(ChatMessage & { roomId: string }) | null> {
     const [row] = await this.all('SELECT * FROM messages WHERE id = ?', [id]);
     return row ? { ...rowToMessage(row), roomId: String(row.room_id) } : null;
+  }
+
+  async editMessage(id: string, body: string, editedAt: number): Promise<void> {
+    await this.run('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', [body, editedAt, id]);
   }
 
   async deleteMessage(id: string): Promise<void> {

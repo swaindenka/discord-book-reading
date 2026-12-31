@@ -28,8 +28,11 @@ import type {
   ReaderTarget,
   SelectionInfo,
   SelectionRect,
+  TocItem,
 } from './types';
 import { defaultPrefs } from './types';
+import { BookmarksMenu, useBookmarks } from './Bookmarks';
+import { SearchMenu } from './SearchMenu';
 import { HighlighterToggle, HighlightsMenu } from './HighlightTools';
 import { SelectionPopover } from './SelectionPopover';
 import { HighlightActions } from './HighlightActions';
@@ -110,6 +113,7 @@ export interface ViewerHighlights {
   canEdit: boolean;
   add(color: HighlightColor, anchor: HighlightAnchor, text: string, label: string): void;
   remove(id: string): void;
+  setNote(id: string, note: string): void;
 }
 
 export function BookViewer({
@@ -122,6 +126,7 @@ export function BookViewer({
   dictionary,
   overlay,
   onPageCount,
+  onToc,
   toolbarHidden = false,
   floatingStatus,
 }: {
@@ -137,6 +142,8 @@ export function BookViewer({
   overlay?: ReactNode;
   /** Called once the number of pages is known (page-based formats). */
   onPageCount?: (pageCount: number) => void;
+  /** Called with the table of contents once the book is open. */
+  onToc?: (toc: TocItem[]) => void;
   /** Focus mode: hide the toolbar to give the page more room. */
   toolbarHidden?: boolean;
   /** Shown above the page controls while the toolbar is hidden (e.g. "Back to the reader"). */
@@ -172,6 +179,7 @@ export function BookViewer({
       return next;
     });
   const drawing = highlights.canEdit && highlighter;
+  const bookmarks = useBookmarks(book.id);
 
   // Readers call back with selections; keep the latest settings in a ref so the callback is stable.
   const latest = useRef({ drawing, color: hlPrefs.color, add: highlights.add });
@@ -201,14 +209,12 @@ export function BookViewer({
       drawing,
       color: hlPrefs.color,
       create: (anchor, text, label) => latest.current.add(latest.current.color, anchor, text, label),
-      onClick: highlights.canEdit
-        ? (id, rect) => {
-            setSelection(null);
-            setClicked({ id, rect });
-          }
-        : undefined,
+      onClick: (id, rect) => {
+        setSelection(null);
+        setClicked({ id, rect });
+      },
     }),
-    [hlPrefs.show, hlPrefs.color, highlights.items, highlights.canEdit, drawing],
+    [hlPrefs.show, hlPrefs.color, highlights.items, drawing],
   );
 
   useEffect(() => {
@@ -276,8 +282,13 @@ export function BookViewer({
   useEffect(() => {
     if (meta.pageCount) pageCountRef.current?.(meta.pageCount);
   }, [meta.pageCount]);
+  const tocRef = useRef(onToc);
+  tocRef.current = onToc;
+  useEffect(() => tocRef.current?.(meta.toc ?? []), [meta.toc]);
   const onError = useCallback((message: string) => setError(message), []);
 
+  /** The reader has shown its first page. */
+  const open = Boolean(data && !error && meta.label);
   const Reader = READERS[book.format];
   // Swipe left/right on a phone to turn pages (EPUB handles this inside its own frame).
   const touch = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -333,8 +344,21 @@ export function BookViewer({
                 )}
               </Menu>
             )}
+            {open && book.format !== 'cbz' && <SearchMenu key={`${book.id}-${attempt}`} handle={handle} />}
+            {open && (
+              <BookmarksMenu
+                book={book}
+                bookmarks={bookmarks}
+                onAdd={() => {
+                  const position = handle.current?.position();
+                  if (position) void bookmarks.add(position, meta.label);
+                }}
+                onGo={(position) => handle.current?.goTo(position)}
+              />
+            )}
             {(highlights.items.length > 0 || highlights.canEdit) && (
               <HighlightsMenu
+                book={book}
                 highlights={highlights.items}
                 visible={hlPrefs.show}
                 onToggleVisible={() => updateHlPrefs({ show: !hlPrefs.show })}
@@ -516,10 +540,15 @@ export function BookViewer({
                 highlight={highlight}
                 rect={clicked.rect}
                 onClose={closeClicked}
-                onRemove={() => {
-                  highlights.remove(highlight.id);
-                  setClicked(null);
-                }}
+                onNote={highlights.canEdit ? (note) => highlights.setNote(highlight.id, note) : undefined}
+                onRemove={
+                  highlights.canEdit
+                    ? () => {
+                        highlights.remove(highlight.id);
+                        setClicked(null);
+                      }
+                    : undefined
+                }
               />
             ) : null;
           })()}
@@ -529,6 +558,14 @@ export function BookViewer({
             canHighlight={highlights.canEdit}
             dictionary={dictionary}
             onClose={closeSelection}
+            onBookmark={
+              selection.position
+                ? () => {
+                    void bookmarks.add(selection.position!, selection.label || meta.label, selection.text);
+                    closeSelection();
+                  }
+                : undefined
+            }
             onHighlight={(color) => {
               if (selection.anchor) highlights.add(color, selection.anchor, selection.text, selection.label);
               updateHlPrefs({ color, show: true });

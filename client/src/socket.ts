@@ -18,6 +18,16 @@ export function disconnectSocket() {
   socket = null;
 }
 
+/** A request the server turned down. `code` tells special cases apart, e.g. "private". */
+export class RequestError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
 type EventsWithAck = {
   [K in keyof ClientToServerEvents]: Parameters<ClientToServerEvents[K]> extends [infer _A, (r: AckResult<infer _R>) => void]
     ? K
@@ -32,7 +42,7 @@ export function request<T extends object = object>(event: EventsWithAck, payload
   return new Promise((resolve, reject) => {
     const done = (result: AckResult<T>) => {
       if (result.ok) resolve(result as T);
-      else reject(new Error(result.error));
+      else reject(new RequestError(result.error, result.code));
     };
     const timed = s.timeout(timeoutMs) as unknown as {
       emit: (event: string, ...args: unknown[]) => void;

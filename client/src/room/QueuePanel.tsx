@@ -25,7 +25,7 @@ import { Avatar, Menu, MenuItem, RoleBadge } from '../components/ui';
 import { cx, formatDuration } from '../util';
 import { RANK, useNow, type RoomPerspective } from './common';
 import type { RoomApi } from './useRoom';
-import { ReadingStats } from './ReadingStats';
+import { AttendanceList, ReadingStats } from './ReadingStats';
 
 function MemberActions({
   member,
@@ -96,6 +96,18 @@ function MemberActions({
                   Make moderator
                 </MenuItem>
               ))}
+            {canManageMods && (
+              <MenuItem
+                icon={<Crown size={16} />}
+                onClick={act(() => {
+                  if (window.confirm(`Make ${member.name} the owner of this room? The current owner stays on as a moderator.`)) {
+                    moderate({ type: 'owner.transfer', userId: member.id });
+                  }
+                })}
+              >
+                Make owner
+              </MenuItem>
+            )}
             {canTarget && member.online && (
               <MenuItem
                 icon={<UserMinus size={16} />}
@@ -321,6 +333,7 @@ export function QueuePanel({ state, view, room }: { state: RoomState; view: Room
       </section>
 
       <ReadingStats state={state} room={room} />
+      <AttendanceList room={room} readerId={state.reader?.id ?? null} />
 
       {view.isMod && state.banned.length > 0 && (
         <section className="panel-section">

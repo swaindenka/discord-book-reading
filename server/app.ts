@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
+import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
@@ -10,7 +12,10 @@ import { Auth, UserCache } from './auth.js';
 import { apiRouter } from './api.js';
 import { Dictionary } from './dictionary.js';
 import { Notifier } from './notifier.js';
-import { RoomManager, UserError, type IO } from './rooms.js';
+import { ErrorLog } from './errors.js';
+import { Housekeeping } from './housekeeping.js';
+import { renderPage, webManifest } from './page.js';
+import { RoomManager, UserError, type IO } from './rooms/index.js';
 import { setupSockets } from './sockets.js';
 import type { BookStorage } from './storage.js';
 
@@ -24,6 +29,8 @@ export interface App {
   http: HttpServer;
   io: IO;
   rooms: RoomManager;
+  errors: ErrorLog;
+  housekeeping: Housekeeping;
   close(): Promise<void>;
 }
 
@@ -59,21 +66,27 @@ export function createApp({ config, db, storage }: AppDeps): App {
           childSrc: ["'self'", 'blob:'],
           mediaSrc: ["'self'", 'blob:'],
           objectSrc: ["'none'"],
-          frameAncestors: ["'self'"],
+          frameAncestors: config.discord.activity
+            ? ["'self'", 'https://discord.com', 'https://*.discord.com', 'https://*.discordsays.com']
+            : ["'self'"],
           formAction: ["'self'"],
           upgradeInsecureRequests: config.secureCookies ? [] : null,
         },
       },
+      // The older header can't name Discord; frame-ancestors above does the same job.
+      frameguard: !config.discord.activity,
       crossOriginEmbedderPolicy: false,
       crossOriginResourcePolicy: { policy: 'same-origin' },
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }),
   );
 
+  // Books are already compressed, and byte ranges only work on the original bytes.
+  app.use(compression({ filter: (req, res) => !req.path.startsWith('/api/books/') && compression.filter(req, res) }));
+
   const users = new UserCache(db, config.adminUserIds);
   const dictionary = new Dictionary(config.dictionary, db);
   dictionary.warmUp();
-  const auth = new Auth(config, users);
   const http = createServer(app);
   const io: IO = new Server(http, {
     serveClient: false,
@@ -81,12 +94,20 @@ export function createApp({ config, db, storage }: AppDeps): App {
     pingInterval: 20_000,
     pingTimeout: 20_000,
   });
+  const auth = new Auth(config, users, (userId) => {
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.user?.id === userId) socket.disconnect(true);
+    }
+  });
   const notifier = new Notifier({
     appName: config.appName,
     publicUrl: config.publicUrl,
     extraWebhookPrefixes: config.webhookExtraPrefixes,
   });
-  const rooms = new RoomManager({ io, db, users, storage, notifier });
+  const errors = new ErrorLog(db, notifier, config.errorWebhookUrl);
+  const context = { io, db, users, storage, notifier, errors };
+  const rooms = new RoomManager(context);
+  const housekeeping = new Housekeeping(db, storage, errors, path.join(config.dataDir, 'tmp'));
 
   app.get('/healthz', (_req, res) => {
     res.json({ ok: true });
@@ -96,9 +117,14 @@ export function createApp({ config, db, storage }: AppDeps): App {
   app.use(auth.middleware());
   app.use(['/api', '/auth'], csrfGuard);
   app.use('/auth', auth.router());
-  app.use('/api', apiRouter({ config, db, storage, rooms, users, dictionary }));
+  app.use('/api', apiRouter({ config, db, storage, rooms, users, dictionary, errors }));
 
-  setupSockets({ io, auth, db, rooms });
+  setupSockets({ io, auth, db, rooms, errors, context });
+
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.type('application/manifest+json').setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(JSON.stringify(webManifest(config.appName)));
+  });
 
   // Serve the built React app.
   const indexHtml = path.join(config.clientDir, 'index.html');
@@ -110,15 +136,23 @@ export function createApp({ config, db, storage }: AppDeps): App {
           if (file.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else {
-            res.setHeader('Cache-Control', 'public, max-age=3600');
+            // The service worker must never be served stale.
+            res.setHeader('Cache-Control', file.endsWith('sw.js') ? 'no-cache' : 'public, max-age=3600');
           }
         },
       }),
     );
-    app.use((req, res, next) => {
+    const template = readFile(indexHtml, 'utf8');
+    app.use(async (req, res, next) => {
       if (req.method !== 'GET' || !req.accepts('html')) return next();
+      // Membership has to be confirmed again: Discord does that with a quick redirect.
+      if (!req.user && req.path !== '/login' && auth.needsRecheck(req)) {
+        return res.redirect(`/auth/discord?returnTo=${encodeURIComponent(req.originalUrl)}`);
+      }
+      const roomId = req.path.match(/^\/room\/([a-z0-9]{4,16})\/?$/i)?.[1];
+      const room = roomId ? await rooms.preview(roomId).catch(() => null) : null;
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(indexHtml);
+      res.type('html').send(renderPage(await template, config, room));
     });
   } else if (config.isProduction) {
     console.warn(`[app] No client build found at ${config.clientDir}. Run "npm run build".`);
@@ -126,7 +160,7 @@ export function createApp({ config, db, storage }: AppDeps): App {
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const status = (err as { status?: number }).status ?? (err instanceof UserError ? 400 : 500);
-    if (status >= 500) console.error('[http]', err);
+    if (status >= 500) errors.record('http', err);
     if (res.headersSent) return;
     res.status(status).json({
       error: err instanceof UserError ? err.message : status === 404 ? 'Not found.' : 'Something went wrong.',
@@ -137,8 +171,11 @@ export function createApp({ config, db, storage }: AppDeps): App {
     http,
     io,
     rooms,
+    errors,
+    housekeeping,
     async close() {
-      await rooms.flushAll();
+      housekeeping.stop();
+      await rooms.close();
       io.disconnectSockets(true);
       await new Promise<void>((resolve) => io.close(() => resolve()));
       if (http.listening) await new Promise<void>((resolve) => http.close(() => resolve()));

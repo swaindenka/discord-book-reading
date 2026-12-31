@@ -31,7 +31,7 @@ Both setups need a Discord application first.
    - Under **Redirects**, add `https://YOUR-SITE/auth/discord/callback`. You'll know the exact address after step 2 (A or B); come back and add it then. For local development also add `http://localhost:5173/auth/discord/callback`.
 3. You do **not** need a bot.
 4. Turn on **Developer Mode** in Discord (User Settings → Advanced) so you can copy IDs:
-   - Right-click your own name → **Copy User ID**. Put it in `ADMIN_USER_IDS` to become a site admin with owner rights in every room. You can then add more admins from the site (account menu → **Site admins**). Several IDs can be comma-separated.
+   - Right-click your own name → **Copy User ID**. Put it in `ADMIN_USER_IDS` to become a site admin with owner rights in every room. You can then add more admins from the site (account menu → **Site administration**). Several IDs can be comma-separated.
    - Optional: right-click a server icon → **Copy Server ID** and put it in `DISCORD_GUILD_IDS` to allow only members of that server (comma-separate several servers). Leave it empty to let anyone with a Discord account sign in.
    - Optional, only together with `DISCORD_GUILD_IDS`: Server Settings → Roles → right-click a role → **Copy Role ID** for `DISCORD_ADMIN_ROLE_IDS`. People with that role are admins too.
 
@@ -78,7 +78,8 @@ Render's free web services have no persistent disk: anything written to local fi
 
 - **Sleeping.** After 15 minutes without HTTP requests or WebSocket messages, the service sleeps. The next visitor waits about a minute while it wakes up; the page says "the server may be waking up" and you can simply retry. Open the site a few minutes before your session starts.
 - **Staying awake (optional).** A free uptime monitor (for example cron-job.org or UptimeRobot) that requests `https://YOUR-SITE/healthz` every 10–14 minutes keeps it awake. One service running all month uses about 744 of the 750 free instance hours, so only do this for one service.
-- **Upload size.** `render.yaml` sets `MAX_UPLOAD_MB=50`. Books are stored in Turso, whose free plan has 5 GB of storage.
+- **Upload size.** `render.yaml` sets `MAX_UPLOAD_MB=50`. Books are stored in Turso, whose free plan has 5 GB of storage. The site stops accepting books at 4 GB in total (`MAX_STORAGE_MB`) and 1 GB per person (`MAX_STORAGE_PER_USER_MB`), so the database never fills up completely.
+- **First book after a restart.** Books come back from the database in pieces, so the first page shows while the rest is still loading.
 - **Bandwidth.** Every member downloads the book once per session (the browser caches it afterwards). Keep an eye on Render's bandwidth allowance if you share very large PDFs.
 
 ---
@@ -168,6 +169,34 @@ docker run --rm -v discord-book-reading_app-data:/data -v "$PWD":/backup busybox
 
 ---
 
+## Backups (any setup)
+
+**From the site:** root admins find **Download backup** under account menu → **Site administration**. The file has all rooms, progress, chat, highlights and bookmarks, but not the books themselves. It contains private data, so keep it safe.
+
+**From a computer, books included:** in a copy of this project with the same `DATABASE_URL` and `DATABASE_AUTH_TOKEN` in `.env`:
+
+```bash
+npm install && npm run build
+```
+
+```bash
+npm run backup -- my-backup.db
+```
+
+To restore, point `.env` at a new, empty database and run:
+
+```bash
+npm run restore -- my-backup.db
+```
+
+This also moves a club between hosts, for example from Render + Turso to your own server.
+
+## When something breaks
+
+Errors on the server and in people's browsers are collected under account menu → **Site administration** → **Recent errors**. To hear about server errors right away, create a webhook in a private Discord channel (see below) and set it as `ERROR_WEBHOOK_URL`.
+
+---
+
 ## Discord channel notifications (optional)
 
 Each room can post to a Discord channel: when reading starts, when the turn passes to someone (with an @mention so they get a ping), when the book changes, and when a moderator schedules the next session.
@@ -176,6 +205,10 @@ Each room can post to a Discord channel: when reading starts, when the turn pass
 2. In the room, open the **Room** tab → **Discord notifications**, paste the URL and click **Connect**. Use **Send test message** to check it.
 
 The webhook URL is stored on the server and never shown to room members. @mentions only work for people who signed in with Discord.
+
+## Reading inside Discord (optional, experimental)
+
+The site can also open as an Activity in a voice channel. See [DISCORD_ACTIVITY.md](DISCORD_ACTIVITY.md).
 
 ## Word definitions
 
@@ -198,7 +231,9 @@ To show Oxford's own definitions first, sign up for the [Oxford Dictionaries API
 | --- | --- |
 | Discord says `Invalid OAuth2 redirect_uri` | The redirect in the Discord portal must match the one printed in the server log exactly: `https`, no trailing slash. |
 | "You need to be a member of our Discord community" | `DISCORD_GUILD_IDS` is set and the person isn't in any of those servers. Empty it to let anyone in. |
-| No "Site admins" item in the account menu | Your Discord user ID isn't in `ADMIN_USER_IDS`. Add it, redeploy, and reload the page. |
+| No "Site administration" item in the account menu | Your Discord user ID isn't in `ADMIN_USER_IDS`. Add it, redeploy, and reload the page. |
+| People have to sign in again every few days | With `DISCORD_GUILD_IDS` or `DISCORD_ADMIN_ROLE_IDS`, membership is confirmed every `DISCORD_RECHECK_HOURS` hours. That normally happens by itself with a quick trip to Discord. |
+| "This site has run out of space for books" | Delete books you've finished, or raise `MAX_STORAGE_MB` if your database has room. |
 | A word has no definition | It's in neither WordNet nor Wiktionary (often names or rare spellings). The Oxford Learner's link still works. |
 | Everyone is signed out after a restart | Set a fixed `SESSION_SECRET`. |
 | Books or rooms disappear on Render | `DATABASE_URL` isn't set, so the app fell back to Render's temporary disk. |

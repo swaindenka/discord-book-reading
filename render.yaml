@@ -37,3 +37,8 @@ services:
         sync: false
       - key: MAX_UPLOAD_MB
         value: "50"
+      - key: ERROR_WEBHOOK_URL
+        sync: false
+      # Render's free disk is small; keep fewer local copies of books.
+      - key: CACHE_MAX_MB
+        value: "512"

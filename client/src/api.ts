@@ -1,4 +1,4 @@
-import type { AppConfig, DictionaryResult, PublicUser, RoomSummary, SiteAdmin } from '../../shared/types';
+import type { AdminStatus, AppConfig, Bookmark, DictionaryResult, Position, PublicUser, RoomSummary, SiteAdmin } from '../../shared/types';
 
 export class ApiError extends Error {
   constructor(
@@ -47,6 +47,8 @@ export const api = {
   config: () => request<AppConfig>('GET', '/api/config'),
   me: () => request<{ user: PublicUser | null }>('GET', '/api/me'),
   devLogin: (name: string) => request<{ user: PublicUser }>('POST', '/auth/dev', { name }),
+  activityLogin: (code: string) => request<{ user: PublicUser }>('POST', '/auth/activity', { code }),
+  logoutEverywhere: () => request<{ ok: true }>('POST', '/auth/logout-everywhere'),
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
   rooms: () => request<{ rooms: RoomSummary[] }>('GET', '/api/rooms'),
   createRoom: (form: FormData, onProgress?: (f: number) => void) => upload<{ id: string }>('/api/rooms', form, onProgress),
@@ -55,6 +57,15 @@ export const api = {
     upload<{ id: string }>(`/api/rooms/${roomId}/books`, form, onProgress),
   deleteBook: (roomId: string, bookId: string) => request<{ ok: true }>('DELETE', `/api/rooms/${roomId}/books/${bookId}`),
   bookUrl: (bookId: string) => `/api/books/${bookId}/file`,
+  bookmarks: (bookId: string) => request<{ bookmarks: Bookmark[] }>('GET', `/api/books/${bookId}/bookmarks`),
+  addBookmark: (bookId: string, bookmark: { position: Position; label: string; quote?: string; note?: string }) =>
+    request<{ bookmark: Bookmark }>('POST', `/api/books/${bookId}/bookmarks`, bookmark),
+  setBookmarkNote: (id: string, note: string) => request<{ ok: true }>('PATCH', `/api/bookmarks/${id}`, { note }),
+  deleteBookmark: (id: string) => request<{ ok: true }>('DELETE', `/api/bookmarks/${id}`),
+  reportError: (error: { message: string; stack: string; where: string }) => request('POST', '/api/client-errors', error),
+  adminStatus: () => request<AdminStatus>('GET', '/api/admin/status'),
+  clearErrors: () => request<{ ok: true }>('DELETE', '/api/admin/errors'),
+  backupUrl: '/api/admin/backup',
   define: (word: string) => request<DictionaryResult>('GET', `/api/dictionary?word=${encodeURIComponent(word)}`),
   admins: () => request<{ admins: SiteAdmin[] }>('GET', '/api/admins'),
   addAdmin: (userId: string) => request<{ admins: SiteAdmin[] }>('POST', '/api/admins', { userId }),

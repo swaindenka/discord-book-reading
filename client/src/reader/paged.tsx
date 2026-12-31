@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { HIGHLIGHT_COLORS, type HighlightColor } from '../../../shared/types';
+import { HIGHLIGHT_COLORS, type HighlightColor, type Position } from '../../../shared/types';
 import { clamp, colorFor, cx, throttle } from '../util';
 import type { CueProps, NavigateEvent, ReaderTarget } from './types';
 import { positionKey, roundScroll } from './types';
@@ -118,7 +118,30 @@ export function usePagedSync({
     reportScroll(roundScroll((el.scrollTop + el.clientHeight / 2) / el.scrollHeight), pageRef.current);
   }, [scrollRef, reportScroll]);
 
-  return { page, goToPage, markRendered, onScroll };
+  const position = useCallback((): Position | null => {
+    const el = scrollRef.current;
+    if (!pageCount || !el) return null;
+    if (el.scrollTop < 2) return { kind: 'page', page: pageRef.current };
+    return { kind: 'page', page: pageRef.current, scroll: roundScroll((el.scrollTop + el.clientHeight / 2) / el.scrollHeight) };
+  }, [pageCount, scrollRef]);
+
+  const goTo = useCallback((to: Position) => to.kind === 'page' && goToPage(to.page, to.scroll ?? 0), [goToPage]);
+
+  /** Centres a range on the current page, for everyone if you lead. Does nothing if it's already in view. */
+  const revealRange = useCallback(
+    (range: Range) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const view = el.getBoundingClientRect();
+      const box = range.getBoundingClientRect();
+      // The page controls cover the bottom edge.
+      if (box.top >= view.top + 8 && box.bottom <= view.bottom - 70) return;
+      goToPage(pageRef.current, (el.scrollTop + (box.top + box.bottom) / 2 - view.top) / el.scrollHeight);
+    },
+    [goToPage, scrollRef],
+  );
+
+  return { page, goToPage, markRendered, onScroll, position, goTo, revealRange };
 }
 
 /** Watches an element's size. */

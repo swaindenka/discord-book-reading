@@ -6,6 +6,8 @@ import { Avatar } from '../components/ui';
 import { cx, formatDuration } from '../util';
 import { useToast } from '../components/Toasts';
 import { useNow, type RoomPerspective } from './common';
+import { siteOrigin } from './invite';
+import { useSession } from '../session';
 import type { RoomApi } from './useRoom';
 
 export function TurnBar({
@@ -29,6 +31,7 @@ export function TurnBar({
   const canStart = !reader && state.queue.length > 0 && (view.isMod || view.nextUp?.id === view.me.id);
   const queueLocked = state.settings.queueLocked && !view.isMod;
   const toast = useToast();
+  const { config } = useSession();
   const limitMs = state.settings.turnMinutes * 60_000;
   const overTime = Boolean(reader && limitMs > 0 && elapsed >= limitMs);
 
@@ -107,9 +110,8 @@ export function TurnBar({
                     className="link-btn"
                     onClick={() =>
                       downloadCalendarInvite(
-                        state.settings.nextSessionAt!,
-                        `Reading: ${state.name}`,
-                        `${window.location.origin}/room/${state.id}`,
+                        [{ at: state.settings.nextSessionAt!, title: `Reading: ${state.name}` }],
+                        `${siteOrigin(config)}/room/${state.id}`,
                       )
                     }
                   >

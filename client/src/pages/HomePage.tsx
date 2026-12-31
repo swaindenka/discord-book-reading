@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, CalendarClock, Mic, Plus, RefreshCw, Users } from 'lucide-react';
+import { BookOpen, CalendarClock, Lock, Mic, Plus, RefreshCw, Users } from 'lucide-react';
 import type { RoomSummary } from '../../../shared/types';
 import { BOOK_FORMATS, LIMITS, formatFromFilename } from '../../../shared/types';
 import { api } from '../api';
 import { AppHeader } from '../components/AppHeader';
-import { Avatar, FileDrop, Modal, ProgressBar, Spinner } from '../components/ui';
+import { Avatar, FileDrop, Modal, ProgressBar, Spinner, Toggle } from '../components/ui';
 import { BookFields, useBookDetails } from '../components/BookFields';
 import { parseBookFilename } from '../../../shared/bookname';
 import { useToast } from '../components/Toasts';
@@ -18,6 +18,8 @@ function CreateRoomDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [isPrivate, setPrivate] = useState(false);
+  const [converting, setConverting] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const details = useBookDetails();
   const nameTouched = useRef(false);
@@ -45,6 +47,7 @@ function CreateRoomDialog({ onClose }: { onClose: () => void }) {
     const form = new FormData();
     form.set('name', name);
     form.set('description', description);
+    form.set('private', String(isPrivate));
     if (file) {
       form.set('title', details.title);
       form.set('author', details.author);
@@ -64,7 +67,7 @@ function CreateRoomDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Start a reading room" onClose={busy ? () => {} : onClose}>
       <form className="form" onSubmit={submit}>
-        <FileDrop file={file} onFile={chooseFile} maxMb={config.maxUploadMb} />
+        <FileDrop file={file} onFile={chooseFile} onBusy={setConverting} maxMb={config.maxUploadMb} />
         {file && <BookFields details={details} />}
         <label className="field">
           <span>Room name</span>
@@ -93,6 +96,12 @@ function CreateRoomDialog({ onClose }: { onClose: () => void }) {
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
+        <Toggle
+          checked={isPrivate}
+          onChange={setPrivate}
+          label="Private room"
+          hint="Hidden from the room list. Only people with your invite link can join."
+        />
         <p className="muted small">
           You'll be the room's moderator: you can reorder the queue, skip readers and manage the library. You can add more
           books later.
@@ -102,7 +111,7 @@ function CreateRoomDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || !name.trim()}>
+          <button className="btn primary" disabled={busy || converting || !name.trim()}>
             {busy ? (progress < 1 ? `Uploading ${Math.round(progress * 100)}%` : 'Creating…') : 'Create room'}
           </button>
         </div>
@@ -119,6 +128,11 @@ function RoomCard({ room }: { room: RoomSummary }) {
         <span className={`format-chip format-${room.bookFormat ?? 'none'}`}>
           {room.bookFormat ? BOOK_FORMATS[room.bookFormat].short : 'No book'}
         </span>
+        {room.private && (
+          <span className="format-chip private-chip" title="Only invited people see this room">
+            <Lock size={11} aria-hidden /> Private
+          </span>
+        )}
         {live && (
           <span className="live-chip">
             <span className="live-dot" /> {room.online.length} here
