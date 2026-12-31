@@ -1,7 +1,19 @@
-import { Eye, EyeOff, Highlighter, Trash2 } from 'lucide-react';
-import { HIGHLIGHT_COLORS, type BookHighlight, type HighlightColor } from '../../../shared/types';
+import { Download, Eye, EyeOff, Highlighter, Trash2 } from 'lucide-react';
+import { HIGHLIGHT_COLORS, type BookHighlight, type BookInfo, type HighlightColor } from '../../../shared/types';
 import { Menu } from '../components/ui';
+import { downloadText, markdownQuote, markdownText } from '../download';
 import { cx } from '../util';
+
+function exportHighlights(book: BookInfo, highlights: BookHighlight[]) {
+  const lines = [`# Highlights from ${markdownText(book.title)}`, ''];
+  if (book.author) lines.push(`by ${markdownText(book.author)}`, '');
+  for (const h of highlights) {
+    lines.push(h.text ? markdownQuote(h.text) : '> (marked area)', '');
+    if (h.note) lines.push(h.note, '');
+    lines.push(`*${markdownText([h.label, h.createdByName].filter(Boolean).join(', '))}*`, '');
+  }
+  downloadText(`${book.title} - highlights.md`, lines.join('\n'), 'text/markdown');
+}
 
 /** Moderator tool: turn the highlighter on and pick its colour. */
 export function HighlighterToggle({
@@ -55,12 +67,14 @@ export function HighlighterToggle({
 
 /** Everyone: the list of saved highlights, to jump to them (and remove them, for moderators). */
 export function HighlightsMenu({
+  book,
   highlights,
   visible,
   onToggleVisible,
   onGo,
   onRemove,
 }: {
+  book: BookInfo;
   highlights: BookHighlight[];
   visible: boolean;
   onToggleVisible: () => void;
@@ -82,6 +96,11 @@ export function HighlightsMenu({
         <div className="hl-menu">
           <div className="hl-menu-head">
             <strong>Highlights</strong>
+            {highlights.length > 0 && (
+              <button className="btn small ghost push-right" onClick={() => exportHighlights(book, highlights)}>
+                <Download size={14} /> Export
+              </button>
+            )}
             <button className="btn small ghost" onClick={onToggleVisible}>
               {visible ? <EyeOff size={14} /> : <Eye size={14} />} {visible ? 'Hide' : 'Show'}
             </button>
@@ -100,6 +119,7 @@ export function HighlightsMenu({
                   <span className="hl-dot" style={{ background: HIGHLIGHT_COLORS[h.color].css }} aria-hidden />
                   <span className="hl-item-text">
                     <span className="clamp-2">{h.text || 'Marked area'}</span>
+                    {h.note && <span className="hl-note">{h.note}</span>}
                     <span className="muted small">
                       {[h.label, h.createdByName].filter(Boolean).join(' · ')}
                     </span>

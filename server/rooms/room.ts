@@ -123,7 +123,8 @@ export class LiveRoom {
   }
 
   snapshot(): RoomState {
-    this.log.count();
+    const now = Date.now();
+    this.log.count(now);
     const { record } = this;
     return {
       id: record.id,
@@ -134,7 +135,7 @@ export class LiveRoom {
       members: [...this.presence.keys()].map((id) => this.member(id)),
       queue: this.turns.queue.map((id) => this.member(id)),
       reader: this.turns.reader
-        ? { ...this.member(this.turns.reader), since: Date.now() - this.log.turnMs }
+        ? { ...this.member(this.turns.reader), since: now - this.log.turnMs }
         : null,
       moderators: [...this.moderators],
       banned: [...this.banned].map((id) => ({ id, name: this.name(id) })),
@@ -154,7 +155,7 @@ export class LiveRoom {
       activeBookId: record.activeBookId,
       position: this.position,
       webhookConnected: Boolean(record.webhookUrl),
-      serverTime: Date.now(),
+      serverTime: now,
     };
   }
 

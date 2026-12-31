@@ -1,3 +1,5 @@
+import { downloadText } from './download';
+
 /** Helpers for the room's planned next session, always shown in the viewer's own time zone. */
 
 export function formatSession(at: number, now = Date.now()) {
@@ -34,28 +36,26 @@ export function fromLocalInput(value: string): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** Downloads a calendar invite (.ics) for the session. */
-export function downloadCalendarInvite(at: number, title: string, url: string) {
+/** Downloads calendar entries (.ics) for one session or a whole reading schedule. */
+export function downloadCalendarInvite(events: { at: number; title: string }[], url: string) {
   const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const escape = (s: string) => s.replace(/[\;,]/g, (c) => `\\${c}`).replace(/\n/g, '\\n');
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Reading Room//EN',
-    'BEGIN:VEVENT',
-    `UID:${at}-${encodeURIComponent(url)}@reading-room`,
-    `DTSTAMP:${stamp(Date.now())}`,
-    `DTSTART:${stamp(at)}`,
-    `DTEND:${stamp(at + 90 * 60_000)}`,
-    `SUMMARY:${escape(title)}`,
-    `DESCRIPTION:${escape(`Join the reading room: ${url}`)}`,
-    `URL:${url}`,
-    'END:VEVENT',
+    ...events.flatMap(({ at, title }) => [
+      'BEGIN:VEVENT',
+      `UID:${at}-${encodeURIComponent(url)}@reading-room`,
+      `DTSTAMP:${stamp(Date.now())}`,
+      `DTSTART:${stamp(at)}`,
+      `DTEND:${stamp(at + 90 * 60_000)}`,
+      `SUMMARY:${escape(title)}`,
+      `DESCRIPTION:${escape(`Join the reading room: ${url}`)}`,
+      `URL:${url}`,
+      'END:VEVENT',
+    ]),
     'END:VCALENDAR',
   ].join('\r\n');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
-  link.download = 'reading-session.ics';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  downloadText(events.length > 1 ? 'reading-schedule.ics' : 'reading-session.ics', ics, 'text/calendar');
 }

@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { reportError } from '../report';
 
 /** Catches a crash in part of the page so the rest keeps working. */
 export class ErrorBoundary extends Component<
@@ -13,6 +14,7 @@ export class ErrorBoundary extends Component<
 
   override componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[ui] crashed:', error, info.componentStack);
+    reportError(error);
   }
 
   reset = () => this.setState({ error: null });

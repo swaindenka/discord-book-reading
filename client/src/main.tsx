@@ -4,7 +4,15 @@ import { App } from './App';
 import { SessionProvider } from './session';
 import { ToastProvider } from './components/Toasts';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { inDiscord } from './activity';
+import { watchForErrors } from './report';
 import './styles/index.css';
+
+watchForErrors();
+// Lets people install the site and speeds up later visits.
+if (import.meta.env.PROD && 'serviceWorker' in navigator && !inDiscord) {
+  window.addEventListener('load', () => void navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

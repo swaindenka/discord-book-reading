@@ -29,6 +29,22 @@
     overflow-x: auto;
     scrollbar-width: none;
   }
+  /* The toolbar scrolls sideways, which would cut its menus off; pin them to the screen instead. */
+  .viewer-toolbar .menu {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    max-width: none;
+    margin-top: 42px;
+  }
+  .viewer-toolbar .hl-menu {
+    width: 100%;
+  }
+  .viewer-toolbar .hl-list,
+  .viewer-toolbar .toc-list {
+    max-height: 45vh;
+  }
   .viewer-toolbar::-webkit-scrollbar {
     display: none;
   }
@@ -116,6 +132,15 @@
   .turn-pill {
     bottom: 58px;
     max-width: 60%;
+  }
+}
+
+/* Touch screens have no hover: tap a message to see its tools. */
+@media (hover: none) {
+  .menu .icon-btn,
+  .plan-item .icon-btn {
+    min-width: 36px;
+    height: 36px;
   }
 }
 

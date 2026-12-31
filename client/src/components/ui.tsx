@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Crown, Shield, ShieldCheck, Upload, X } from 'lucide-react';
 import type { MemberRole } from '../../../shared/types';
 import { ACCEPTED_EXTENSIONS } from '../../../shared/types';
@@ -48,6 +49,37 @@ export function RoleBadge({ role }: { role: MemberRole }) {
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
+
+const focusable = (root: HTMLElement | null) =>
+  Array.from(root?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter((el) => el.getClientRects().length > 0);
+
+/** Moves keyboard focus into a dialog, keeps Tab inside it, and gives focus back afterwards. */
+function useDialogFocus(ref: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const before = document.activeElement as HTMLElement | null;
+    const first = focusable(dialog).find((el) => !el.classList.contains('modal-close'));
+    (first ?? dialog).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const items = focusable(dialog);
+      if (!items.length) return e.preventDefault();
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const edge = e.shiftKey ? 0 : items.length - 1;
+      if (at >= 0 && at !== edge) return;
+      e.preventDefault();
+      items[e.shiftKey ? items.length - 1 : 0].focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (before?.isConnected) before.focus();
+    };
+  }, [ref]);
+}
+
 export function Modal({
   title,
   onClose,
@@ -63,12 +95,13 @@ export function Modal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
-    ref.current?.querySelector<HTMLElement>('input, textarea, button:not(.modal-close)')?.focus();
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  return (
+  useDialogFocus(ref);
+  // Drawn at the top of the page: inside a blurred header, "fixed" would mean fixed to the header.
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={cx('modal', wide && 'modal-wide')} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className={cx('modal', wide && 'modal-wide')} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>
         <header className="modal-header">
           <h2>{title}</h2>
           <button className="icon-btn ghost modal-close" onClick={onClose} aria-label="Close">
@@ -77,17 +110,21 @@ export function Modal({
         </header>
         <div className="modal-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
 export function FileDrop({
   file,
   onFile,
+  onBusy,
   maxMb,
 }: {
   file: File | null;
   onFile: (file: File | null) => void;
+  /** Told while a Kindle book is being converted, so the form can wait for it. */
+  onBusy: (busy: boolean) => void;
   maxMb: number;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -104,6 +141,7 @@ export function FileDrop({
     }
     if (converting) return;
     setConverting({ name: picked.name, progress: 0 });
+    onBusy(true);
     try {
       const epub = await convertKindleToEpub(picked, (progress) => setConverting({ name: picked.name, progress }));
       onFile(epub);
@@ -112,6 +150,7 @@ export function FileDrop({
       setProblem(err instanceof ConversionError ? err.message : "This Kindle book couldn't be converted. Try an EPUB or PDF copy.");
     } finally {
       setConverting(null);
+      onBusy(false);
     }
   };
 
@@ -231,7 +270,11 @@ export function Menu({
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      ref.current?.querySelector('button')?.focus();
+    };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -239,8 +282,19 @@ export function Menu({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+  // Opened with the keyboard: arrow keys walk through the items.
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (!open || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || (e.target as HTMLElement).tagName === 'TEXTAREA') return;
+    const items = focusable(ref.current?.querySelector<HTMLElement>('.menu') ?? null);
+    if (!items.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'ArrowDown' ? at + 1 : at < 0 ? items.length - 1 : at - 1;
+    items[(next + items.length) % items.length].focus();
+  };
   return (
-    <div className="menu-wrap" ref={ref}>
+    <div className="menu-wrap" ref={ref} onKeyDown={onKeyDown}>
       <button
         className="icon-btn ghost"
         aria-label={label}

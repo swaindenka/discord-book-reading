@@ -21,7 +21,7 @@ import { UserMenu } from '../components/AppHeader';
 import { Spinner } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { BookViewer, type ViewerHighlights } from '../reader/BookViewer';
-import type { CueProps, NavigateEvent, ReaderTarget } from '../reader/types';
+import type { CueProps, NavigateEvent, ReaderTarget, TocItem } from '../reader/types';
 import { ChatPanel } from '../room/ChatPanel';
 import { LibraryPanel } from '../room/LibraryPanel';
 import { QueuePanel } from '../room/QueuePanel';
@@ -29,8 +29,10 @@ import { SettingsPanel, usePersonalPrefs } from '../room/SettingsPanel';
 import { TurnBar } from '../room/TurnBar';
 import { ReactionBar, ReactionLayer } from '../room/Reactions';
 import { perspective } from '../room/common';
+import { useCopyInvite } from '../room/invite';
+import { useUnread } from '../room/unread';
 import { useRoom } from '../room/useRoom';
-import { Link, useDocumentTitle } from '../router';
+import { Link, navigate, useDocumentTitle, useLocation } from '../router';
 import { useSession } from '../session';
 import { cx, loadPref, playChime, savePref } from '../util';
 
@@ -60,11 +62,19 @@ function ExitScreen({ title, body }: { title: string; body: string }) {
 export function RoomPage({ roomId }: { roomId: string }) {
   const { user, config } = useSession();
   const toast = useToast();
-  const room = useRoom(roomId);
+  const { search } = useLocation();
+  const [invite] = useState(() => search.get('invite') ?? undefined);
+  const room = useRoom(roomId, invite);
   const { state } = room;
+  const joined = Boolean(state);
+  // The invite has done its job; keep the secret out of the address bar and history.
+  useEffect(() => {
+    if (joined && invite) navigate(`/room/${roomId}`, { replace: true });
+  }, [joined, invite, roomId]);
   const [tab, setTabState] = useState<Tab>(() => loadPref<{ tab: Tab }>('tab', { tab: 'queue' }).tab);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 960px)').matches);
-  const [unread, setUnread] = useState(0);
+  const unread = useUnread(roomId, room.messages, room.chatLoaded, user?.id, tab === 'chat' && sidebarOpen);
+  const [toc, setToc] = useState<TocItem[]>([]);
   // Collapsible top and bottom bars, remembered between visits.
   const [layout, setLayout] = useState(() => loadPref('layout', { topHidden: false, turnBarHidden: false }));
   const updateLayout = (patch: Partial<typeof layout>) =>
@@ -81,7 +91,6 @@ export function RoomPage({ roomId }: { roomId: string }) {
   const setTab = (next: Tab) => {
     setTabState(next);
     savePref('tab', { tab: next });
-    if (next === 'chat') setUnread(0);
   };
 
   const view = state && user ? perspective(state, user) : null;
@@ -106,15 +115,6 @@ export function RoomPage({ roomId }: { roomId: string }) {
   }, [myMove]);
 
   useWakeLock(Boolean(activeBook));
-
-  // Count unread chat messages while the chat is hidden.
-  const seenMessages = useRef(0);
-  useEffect(() => {
-    const count = room.messages.length;
-    const fresh = room.messages.slice(seenMessages.current).filter((m) => m.kind === 'user' && m.userId !== user?.id).length;
-    seenMessages.current = count;
-    if (fresh && (tab !== 'chat' || !sidebarOpen)) setUnread((n) => n + fresh);
-  }, [room.messages, tab, sidebarOpen, user?.id]);
 
   // Turn alerts.
   const previousReader = useRef<string | null | undefined>(undefined);
@@ -159,15 +159,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
     [activeBook, controller, following, room],
   );
 
-  const copyInvite = async () => {
-    const url = `${window.location.origin}/room/${roomId}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.show('Invite link copied. Paste it in Discord.', 'success');
-    } catch {
-      window.prompt('Copy this link:', url);
-    }
-  };
+  const copyInvite = useCopyInvite(room);
 
   const backToGroup = () => {
     setFollowing(true);
@@ -192,6 +184,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
         if (activeBook) void room.actions.addHighlight(activeBook.id, color, anchor, text, label);
       },
       remove: (id) => void room.actions.removeHighlight(id),
+      setNote: (id, note) => void room.actions.setHighlightNote(id, note),
     }),
     [room.highlights, room.actions, isMod, activeBook],
   );
@@ -211,7 +204,16 @@ export function RoomPage({ roomId }: { roomId: string }) {
   if (room.exit === 'deleted') return <ExitScreen title="Room closed" body="This reading room was deleted by its owner." />;
   if (room.exit === 'kicked') return <ExitScreen title="You were removed" body="A moderator removed you from this room. You can rejoin from the room list." />;
   if (room.exit === 'banned') return <ExitScreen title="You were banned" body="A moderator banned you from this room." />;
-  if (room.error && !state) return <ExitScreen title="Can't open this room" body={room.error} />;
+  if (room.error && !state) {
+    return room.error.code === 'private' ? (
+      <ExitScreen
+        title="This room is private"
+        body={invite ? "This invite link doesn't work any more. Ask a moderator for a new one." : 'You need an invite link to join. Ask a moderator for it.'}
+      />
+    ) : (
+      <ExitScreen title="Can't open this room" body={room.error.message} />
+    );
+  }
   if (!state || !view || !user) {
     return (
       <div className="center-screen">
@@ -254,10 +256,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
   const sidebarToggle = (
     <button
       className="icon-btn ghost sidebar-toggle"
-      onClick={() => {
-        setSidebarOpen((v) => !v);
-        if (!sidebarOpen && tab === 'chat') setUnread(0);
-      }}
+      onClick={() => setSidebarOpen((v) => !v)}
       aria-label={sidebarOpen ? 'Hide side panel' : 'Show side panel'}
       title={sidebarOpen ? 'Hide side panel' : 'Show side panel'}
     >
@@ -292,9 +291,11 @@ export function RoomPage({ roomId }: { roomId: string }) {
               <WifiOff size={14} aria-hidden /> Reconnecting…
             </span>
           )}
-          <button className="icon-btn ghost" onClick={copyInvite} aria-label="Copy invite link" title="Copy invite link for Discord">
-            <Link2 size={18} />
-          </button>
+          {(!state.settings.private || view.isMod) && (
+            <button className="icon-btn ghost" onClick={copyInvite} aria-label="Copy invite link" title="Copy invite link for Discord">
+              <Link2 size={18} />
+            </button>
+          )}
           <button
             className="icon-btn ghost"
             onClick={() => updateLayout({ topHidden: true })}
@@ -338,6 +339,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
               onPageCount={(count) => {
                 if (activeBook.format !== 'epub' && activeBook.pageCount !== count) room.reportPages(activeBook.id, count);
               }}
+              onToc={setToc}
               overlay={
                 <>
                   <ReactionLayer reactions={room.reactions} />
@@ -394,7 +396,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
           <div className="tab-panel">
             {tab === 'queue' && <QueuePanel state={state} view={view} room={room} />}
             {tab === 'chat' && <ChatPanel state={state} view={view} room={room} active={tab === 'chat' && sidebarOpen} />}
-            {tab === 'library' && <LibraryPanel state={state} view={view} room={room} />}
+            {tab === 'library' && <LibraryPanel state={state} view={view} room={room} toc={activeBook ? toc : []} />}
             {tab === 'settings' && (
               <SettingsPanel state={state} view={view} room={room} personal={personal} updatePersonal={updatePersonal} />
             )}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LIMITS } from '../../../shared/types';
 import type {
+  Attendance,
   BookHighlight,
   ChatMessage,
   HighlightAnchor,
@@ -12,17 +14,21 @@ import type {
   RoomState,
   SelectionCue,
 } from '../../../shared/types';
-import { getSocket, request } from '../socket';
+import { getSocket, request, RequestError } from '../socket';
 import { useToast } from '../components/Toasts';
 
 export type RoomExit = 'kicked' | 'banned' | 'deleted' | null;
 
 /** Live room state over Socket.IO, plus actions that report errors as toasts. */
-export function useRoom(roomId: string) {
+export function useRoom(roomId: string, invite?: string) {
   const toast = useToast();
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  /** False once the start of the chat has been loaded. */
+  const [moreMessages, setMoreMessages] = useState(false);
+  /** The room's recent chat has arrived. */
+  const [chatLoaded, setChatLoaded] = useState(false);
   const [connected, setConnected] = useState(true);
   const [exit, setExit] = useState<RoomExit>(null);
   const [pointer, setPointer] = useState<PointerEvent | null>(null);
@@ -42,16 +48,18 @@ export function useRoom(roomId: string) {
     let alive = true;
 
     const join = () => {
-      request<{ state: RoomState; messages: ChatMessage[]; highlights: BookHighlight[] }>('room:join', { roomId })
+      request<{ state: RoomState; messages: ChatMessage[]; highlights: BookHighlight[] }>('room:join', { roomId, invite })
         .then((res) => {
           if (!alive) return;
           clockOffset.current = res.state.serverTime - Date.now();
           setState(res.state);
           setMessages(res.messages);
+          setMoreMessages(res.messages.length >= LIMITS.chatHistory);
+          setChatLoaded(true);
           setHighlightSet({ bookId: res.state.activeBookId, items: res.highlights });
           setError(null);
         })
-        .catch((err: Error) => alive && setError(err.message));
+        .catch((err: Error) => alive && setError({ message: err.message, code: err instanceof RequestError ? err.code : undefined }));
     };
 
     const onConnect = () => {
@@ -70,8 +78,20 @@ export function useRoom(roomId: string) {
           ? { ...s, position, books: s.books.map((b) => (b.id === bookId ? { ...b, position } : b)) }
           : s,
       );
-    const onMessage = (message: ChatMessage) => setMessages((list) => [...list, message].slice(-400));
-    const onDeleted = ({ id }: { id: string }) => setMessages((list) => list.filter((m) => m.id !== id));
+    const onMessage = (message: ChatMessage) => setMessages((list) => [...list, message]);
+    const onEdited = ({ id, body, editedAt }: { id: string; body: string; editedAt: number }) =>
+      setMessages((list) =>
+        list.map((m) => {
+          if (m.id === id) return { ...m, body, editedAt };
+          return m.replyTo?.id === id ? { ...m, replyTo: { ...m.replyTo, excerpt: body.replace(/\s+/g, ' ').slice(0, 140) } } : m;
+        }),
+      );
+    const onDeleted = ({ id }: { id: string }) =>
+      setMessages((list) =>
+        list
+          .filter((m) => m.id !== id)
+          .map((m) => (m.replyTo?.id === id ? { ...m, replyTo: { id, authorName: null, excerpt: '' } } : m)),
+      );
     const onKicked = ({ banned }: { banned: boolean }) => setExit(banned ? 'banned' : 'kicked');
     const onRoomDeleted = () => setExit('deleted');
     const onReaction = (r: ReactionEvent) => {
@@ -85,6 +105,8 @@ export function useRoom(roomId: string) {
       setHighlightSet((set) =>
         set.bookId === h.bookId && !set.items.some((x) => x.id === h.id) ? { ...set, items: [...set.items, h] } : set,
       );
+    const onHighlightUpdated = (h: BookHighlight) =>
+      setHighlightSet((set) => ({ ...set, items: set.items.map((x) => (x.id === h.id ? h : x)) }));
     const onHighlightRemoved = ({ id }: { id: string }) =>
       setHighlightSet((set) => ({ ...set, items: set.items.filter((h) => h.id !== id) }));
     const onConnectError = (err: Error) => {
@@ -97,6 +119,7 @@ export function useRoom(roomId: string) {
     socket.on('room:state', onState);
     socket.on('nav:position', onPosition);
     socket.on('chat:message', onMessage);
+    socket.on('chat:edited', onEdited);
     socket.on('chat:deleted', onDeleted);
     socket.on('room:kicked', onKicked);
     socket.on('room:deleted', onRoomDeleted);
@@ -105,6 +128,7 @@ export function useRoom(roomId: string) {
     socket.on('reaction', onReaction);
     socket.on('highlights:set', onHighlightsSet);
     socket.on('highlight:added', onHighlightAdded);
+    socket.on('highlight:updated', onHighlightUpdated);
     socket.on('highlight:removed', onHighlightRemoved);
     if (socket.connected) join();
 
@@ -116,6 +140,7 @@ export function useRoom(roomId: string) {
       socket.off('room:state', onState);
       socket.off('nav:position', onPosition);
       socket.off('chat:message', onMessage);
+      socket.off('chat:edited', onEdited);
       socket.off('chat:deleted', onDeleted);
       socket.off('room:kicked', onKicked);
       socket.off('room:deleted', onRoomDeleted);
@@ -124,10 +149,11 @@ export function useRoom(roomId: string) {
       socket.off('reaction', onReaction);
       socket.off('highlights:set', onHighlightsSet);
       socket.off('highlight:added', onHighlightAdded);
+      socket.off('highlight:updated', onHighlightUpdated);
       socket.off('highlight:removed', onHighlightRemoved);
       socket.emit('room:leave');
     };
-  }, [roomId]);
+  }, [roomId, invite]);
 
   const run = useCallback(
     async (event: Parameters<typeof request>[0], payload?: unknown) => {
@@ -149,11 +175,13 @@ export function useRoom(roomId: string) {
       startTurn: () => run('turn:start'),
       finishTurn: () => run('turn:finish'),
       passTurn: () => run('turn:pass'),
-      sendChat: (body: string) => run('chat:send', { body }),
+      sendChat: (body: string, replyTo?: string) => run('chat:send', { body, replyTo }),
+      editMessage: (messageId: string, body: string) => run('chat:edit', { messageId, body }),
       deleteMessage: (messageId: string) => run('chat:delete', { messageId }),
       moderate: (action: ModAction) => run('mod:action', action),
       addHighlight: (bookId: string, color: HighlightColor, anchor: HighlightAnchor, text: string, label: string) =>
         run('highlight:add', { bookId, color, anchor, text, label }),
+      setHighlightNote: (id: string, note: string) => run('highlight:note', { id, note }),
       removeHighlight: (id: string) => run('highlight:remove', { id }),
     }),
     [run],
@@ -186,6 +214,26 @@ export function useRoom(roomId: string) {
     [],
   );
 
+  const loadAttendance = useCallback(async () => (await request<{ attendance: Attendance }>('attendance:get')).attendance, []);
+
+  /** The link to share. For private rooms it contains the secret invite code (moderators only). */
+  const inviteLink = useCallback(
+    async (base: string) => {
+      const { code } = await request<{ code: string | null }>('invite:get');
+      return `${base}/room/${roomId}${code ? `?invite=${encodeURIComponent(code)}` : ''}`;
+    },
+    [roomId],
+  );
+
+  const loadOlder = useCallback(async (before: string) => {
+    const page = await request<{ messages: ChatMessage[]; more: boolean }>('chat:older', { before });
+    setMessages((list) => {
+      const known = new Set(list.map((m) => m.id));
+      return [...page.messages.filter((m) => !known.has(m.id)), ...list];
+    });
+    setMoreMessages(page.more);
+  }, []);
+
   const sendSelection = useCallback((bookId: string, cfiRange: string | null) => {
     getSocket().emit('selection', { bookId, cfiRange });
   }, []);
@@ -210,6 +258,11 @@ export function useRoom(roomId: string) {
     sendReaction,
     reportPages,
     loadStats,
+    loadAttendance,
+    inviteLink,
+    moreMessages,
+    chatLoaded,
+    loadOlder,
   };
 }
 

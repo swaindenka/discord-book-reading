@@ -30,12 +30,34 @@ export interface ReaderMeta {
   toc?: TocItem[];
 }
 
+/** One place in the book where the searched words occur. */
+export interface SearchHit {
+  id: string;
+  query: string;
+  /** Which match on its page (or in its chapter) this is, counting from 0. */
+  nth: number;
+  /** "Page 12" or the chapter's name. */
+  label: string;
+  before: string;
+  match: string;
+  after: string;
+  page?: number;
+  cfi?: string;
+}
+
 export interface ReaderHandle {
   next(): void;
   prev(): void;
   goToPage?(page: number): void;
   goToToc?(item: TocItem): void;
   goToHighlight?(highlight: BookHighlight): void;
+  /** Where this person is right now, e.g. for a bookmark. */
+  position(): Position | null;
+  goTo(position: Position): void;
+  /** Reports results as they are found, with how much of the book is done (0–1). */
+  search?(query: string, onHits: (hits: SearchHit[], done: number) => void, signal: AbortSignal): Promise<void>;
+  /** Opens a result and marks it; null takes the mark away. */
+  goToHit?(hit: SearchHit | null): void;
 }
 
 export type Fit = 'width' | 'page';
@@ -86,6 +108,8 @@ export interface SelectionInfo {
   rect: SelectionRect;
   /** Where a highlight of this selection would go; null if it can't be highlighted. */
   anchor: HighlightAnchor | null;
+  /** Where a bookmark of this selection leads. */
+  position: Position | null;
   label: string;
   /** Clears the selection in the book. */
   clear(): void;
@@ -98,7 +122,7 @@ export interface HighlightProps {
   drawing: boolean;
   color: HighlightColor;
   create(anchor: HighlightAnchor, text: string, label: string): void;
-  /** Moderators only: a saved highlight was clicked (opens its remove menu). */
+  /** A saved highlight was clicked (opens its note, and for moderators its tools). */
   onClick?(id: string, rect: SelectionRect): void;
 }
 

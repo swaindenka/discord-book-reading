@@ -1,10 +1,81 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Lock, ShieldPlus, Trash2 } from 'lucide-react';
-import type { SiteAdmin } from '../../../shared/types';
+import { Download, Lock, ShieldPlus, Trash2 } from 'lucide-react';
+import type { AdminStatus, SiteAdmin } from '../../../shared/types';
 import { api } from '../api';
 import { useSession } from '../session';
 import { useToast } from './Toasts';
-import { Avatar, Modal, Spinner } from './ui';
+import { Avatar, Modal, ProgressBar, Spinner } from './ui';
+import { formatBytes, formatDay, formatTime } from '../util';
+
+/** Space used, recent errors and the backup download. */
+function SiteStatus({ canManage }: { canManage: boolean }) {
+  const toast = useToast();
+  const [status, setStatus] = useState<AdminStatus | null>(null);
+
+  useEffect(() => {
+    api.adminStatus().then(setStatus).catch(toast.error);
+  }, [toast]);
+
+  if (!status) return null;
+  const clear = async () => {
+    try {
+      await api.clearErrors();
+      setStatus({ ...status, errors: [] });
+    } catch (err) {
+      toast.error(err);
+    }
+  };
+
+  return (
+    <div className="site-status">
+      <h3 className="section-title">Storage</h3>
+      <p className="muted small">
+        {status.books} book{status.books === 1 ? '' : 's'} in {status.rooms} room{status.rooms === 1 ? '' : 's'} ·{' '}
+        {formatBytes(status.storageUsed)} used{status.storageLimit !== null && ` of ${formatBytes(status.storageLimit)}`}
+      </p>
+      {status.storageLimit !== null && <ProgressBar value={Math.min(1, status.storageUsed / status.storageLimit)} />}
+      {canManage && (
+        <>
+          <a className="btn small" href={api.backupUrl} download>
+            <Download size={14} /> Download backup
+          </a>
+          <p className="muted small">
+            Rooms, progress, chat and highlights in one file, without the book files. It contains private data, so keep it safe.
+          </p>
+        </>
+      )}
+      <div className="section-head">
+        <h3 className="section-title">
+          Recent errors <span className="count">{status.errors.length}</span>
+        </h3>
+        {canManage && status.errors.length > 0 && (
+          <button className="btn small ghost" onClick={clear}>
+            Clear
+          </button>
+        )}
+      </div>
+      {status.errors.length === 0 ? (
+        <p className="muted small">Nothing has gone wrong lately.</p>
+      ) : (
+        <ul className="error-list">
+          {status.errors.map((e) => (
+            <li key={e.id}>
+              <details>
+                <summary>
+                  <span className="clamp-2">{e.message}</span>
+                  <span className="muted small">
+                    {e.source} · {e.count}× · {formatDay(e.lastAt)} {formatTime(e.lastAt)}
+                  </span>
+                </summary>
+                <pre>{e.detail}</pre>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 /** Lists site-wide admins. Root admins (ADMIN_USER_IDS) can add and remove others by Discord ID. */
 export function SiteAdminsDialog({ onClose }: { onClose: () => void }) {
@@ -49,7 +120,9 @@ export function SiteAdminsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal title="Site admins" onClose={onClose}>
+    <Modal title="Site administration" onClose={onClose}>
+      <SiteStatus canManage={canManage} />
+      <h3 className="section-title">Site admins</h3>
       <p className="muted small">
         Site admins have owner rights in every room: they can moderate, highlight, manage books and delete rooms.
       </p>
@@ -90,7 +163,7 @@ export function SiteAdminsDialog({ onClose }: { onClose: () => void }) {
               <input
                 className="input"
                 inputMode="numeric"
-                placeholder="e.g. 214716433790140416"
+                placeholder="e.g. 123456789012345678"
                 value={userId}
                 onChange={(e) => setUserId(e.target.value.trim())}
               />

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Bell, Copy, Trash2 } from 'lucide-react';
+import { Bell, Copy, KeyRound, Lock, RotateCcw, Trash2, UserMinus } from 'lucide-react';
 import type { RoomState } from '../../../shared/types';
 import { LIMITS } from '../../../shared/types';
 import { api } from '../api';
@@ -11,6 +11,7 @@ import { loadPref, savePref } from '../util';
 import type { RoomPerspective } from './common';
 import type { RoomApi } from './useRoom';
 import { DiscordSettings, ScheduleSettings } from './CommunitySettings';
+import { useCopyInvite } from './invite';
 
 export interface PersonalPrefs {
   sound: boolean;
@@ -61,15 +62,8 @@ export function SettingsPanel({
     if (await moderate({ type: 'room.update', name, description })) toast.show('Room updated.', 'success');
   };
 
-  const copyLink = async () => {
-    const url = `${window.location.origin}/room/${state.id}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.show('Invite link copied — paste it in Discord.', 'success');
-    } catch {
-      window.prompt('Copy this link:', url);
-    }
-  };
+  const copyLink = useCopyInvite(room);
+  const canInvite = !settings.private || view.isMod;
 
   const enableNotifications = async (on: boolean) => {
     if (on && 'Notification' in window && Notification.permission !== 'granted') {
@@ -96,9 +90,15 @@ export function SettingsPanel({
     <div className="panel-scroll">
       <section className="panel-section">
         <h3 className="section-title">Invite</h3>
-        <button className="btn block" onClick={copyLink}>
-          <Copy size={16} /> Copy room link
-        </button>
+        {canInvite ? (
+          <button className="btn block" onClick={copyLink}>
+            <Copy size={16} /> {settings.private ? 'Copy invite link' : 'Copy room link'}
+          </button>
+        ) : (
+          <p className="muted small">
+            <Lock size={12} aria-hidden /> This room is private. Moderators can invite people.
+          </p>
+        )}
       </section>
 
       <section className="panel-section">
@@ -184,6 +184,53 @@ export function SettingsPanel({
                   )}
                 </select>
               </label>
+            )}
+          </section>
+
+          <section className="panel-section">
+            <h3 className="section-title">
+              <KeyRound size={14} aria-hidden /> Who can join
+            </h3>
+            <Toggle
+              checked={settings.private}
+              onChange={(v) => moderate({ type: 'settings', settings: { private: v } })}
+              label="Private room"
+              hint="Hidden from the room list. New people need the invite link; everyone here now stays in."
+            />
+            {settings.private && (
+              <>
+                <button
+                  className="btn small ghost"
+                  onClick={async () => {
+                    if (!window.confirm('Make a new invite link? The old one stops working. People who already joined stay in.')) return;
+                    if (await moderate({ type: 'invite.reset' })) toast.show('The old invite link no longer works.', 'success');
+                  }}
+                >
+                  <RotateCcw size={14} /> Replace invite link
+                </button>
+                {state.guests.length > 0 && (
+                  <>
+                    <p className="muted small">People with access ({state.guests.length}):</p>
+                    <ul className="member-list">
+                      {state.guests.map((g) => (
+                        <li key={g.id} className="member-row">
+                          <span className="member-name clamp-1">{g.name}</span>
+                          {g.id !== view.me.id && (
+                            <button
+                              className="icon-btn ghost"
+                              aria-label={`Remove access for ${g.name}`}
+                              title="Remove access"
+                              onClick={() => window.confirm(`Remove ${g.name}'s access to this room?`) && moderate({ type: 'guest.remove', userId: g.id })}
+                            >
+                              <UserMinus size={15} />
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </>
             )}
           </section>
 

@@ -1,12 +1,15 @@
 import { useCallback, useState, type ReactNode } from 'react';
-import { BookOpen, LogOut, ShieldCheck, UserCog } from 'lucide-react';
+import { BookOpen, LogOut, MonitorX, ShieldCheck, UserCog } from 'lucide-react';
 import { Link, navigate } from '../router';
 import { useSession } from '../session';
 import { Avatar, Menu, MenuItem } from './ui';
+import { api } from '../api';
 import { SiteAdminsDialog } from './SiteAdmins';
+import { useToast } from './Toasts';
 
 export function UserMenu() {
   const { user, logout } = useSession();
+  const toast = useToast();
   const [adminsOpen, setAdminsOpen] = useState(false);
   const closeAdmins = useCallback(() => setAdminsOpen(false), []);
   if (!user) return null;
@@ -32,7 +35,7 @@ export function UserMenu() {
                   setAdminsOpen(true);
                 }}
               >
-                Site admins
+                Site administration
               </MenuItem>
             )}
             <MenuItem
@@ -44,6 +47,22 @@ export function UserMenu() {
               }}
             >
               Sign out
+            </MenuItem>
+            <MenuItem
+              icon={<MonitorX size={16} />}
+              onClick={async () => {
+                close();
+                if (!window.confirm('Sign out on every phone and computer, including this one?')) return;
+                try {
+                  await api.logoutEverywhere();
+                  await logout();
+                  navigate('/login');
+                } catch (err) {
+                  toast.error(err);
+                }
+              }}
+            >
+              Sign out everywhere
             </MenuItem>
           </>
         )}

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BookA, ExternalLink, Highlighter } from 'lucide-react';
+import { BookA, BookmarkPlus, ExternalLink, Highlighter } from 'lucide-react';
 import { HIGHLIGHT_COLORS, type DictionaryResult, type HighlightColor } from '../../../shared/types';
 import { normalizeQuery } from '../../../shared/text';
 import { api } from '../api';
@@ -30,12 +30,15 @@ export function SelectionPopover({
   canHighlight,
   dictionary,
   onHighlight,
+  onBookmark,
   onClose,
 }: {
   info: SelectionInfo;
   canHighlight: boolean;
   dictionary: boolean;
   onHighlight: (color: HighlightColor) => void;
+  /** Saves the selection to your own bookmarks. */
+  onBookmark?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -88,7 +91,7 @@ export function SelectionPopover({
     };
   }, [onClose]);
 
-  if (!query && !showHighlight) return null;
+  if (!query && !showHighlight && !onBookmark) return null;
 
   const entry = lookup.status === 'done' ? lookup.result.entry : null;
   const oxfordUrl =
@@ -101,7 +104,7 @@ export function SelectionPopover({
       ref={ref}
       className="selection-popover"
       role="dialog"
-      aria-label={query ? `Definition of ${query}` : 'Highlight selection'}
+      aria-label={query ? `Definition of ${query}` : 'Selected text'}
       style={{ width: WIDTH, left: position?.left ?? -9999, top: position?.top ?? -9999 }}
       // Keep the text selected while clicking inside the pop-over.
       onMouseDown={(e) => {
@@ -125,6 +128,12 @@ export function SelectionPopover({
             ))}
           </div>
         </div>
+      )}
+
+      {onBookmark && (
+        <button className="popover-action" onClick={onBookmark}>
+          <BookmarkPlus size={15} aria-hidden /> Save to my bookmarks
+        </button>
       )}
 
       {query && (

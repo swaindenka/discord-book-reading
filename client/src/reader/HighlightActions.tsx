@@ -1,24 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Trash2, X } from 'lucide-react';
-import { HIGHLIGHT_COLORS, type BookHighlight } from '../../../shared/types';
+import { MessageSquarePlus, Pencil, Trash2, X } from 'lucide-react';
+import { HIGHLIGHT_COLORS, LIMITS, type BookHighlight } from '../../../shared/types';
 import { clamp } from '../util';
+import { NoteEditor } from './Bookmarks';
 import type { SelectionRect } from './types';
 
 const WIDTH = 280;
 
-/** Small menu that opens when a moderator clicks a saved highlight. */
+/** Opens when a saved highlight is clicked: its note, and for moderators the tools to change it. */
 export function HighlightActions({
   highlight,
   rect,
   onRemove,
+  onNote,
   onClose,
 }: {
   highlight: BookHighlight;
   rect: SelectionRect;
-  onRemove: () => void;
+  onRemove?: () => void;
+  onNote?: (note: string) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [editing, setEditing] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
 
   useLayoutEffect(() => {
@@ -28,7 +32,7 @@ export function HighlightActions({
     let top = rect.bottom + 8;
     if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 8);
     setPosition({ left, top });
-  }, [rect]);
+  }, [rect, editing, highlight.note]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -68,9 +72,32 @@ export function HighlightActions({
           <X size={14} />
         </button>
       </div>
-      <button className="btn danger block" onClick={onRemove} autoFocus>
-        <Trash2 size={15} /> Remove highlight
-      </button>
+      {editing && onNote ? (
+        <NoteEditor
+          value={highlight.note}
+          maxLength={LIMITS.highlightNote}
+          label="Note for everyone"
+          onCancel={() => setEditing(false)}
+          onSave={(note) => {
+            onNote(note);
+            setEditing(false);
+          }}
+        />
+      ) : (
+        <>
+          {highlight.note && <p className="hl-note">{highlight.note}</p>}
+          {onNote && (
+            <button className="btn small block" onClick={() => setEditing(true)}>
+              {highlight.note ? <Pencil size={14} /> : <MessageSquarePlus size={14} />} {highlight.note ? 'Edit note' : 'Add a note for everyone'}
+            </button>
+          )}
+          {onRemove && (
+            <button className="btn danger block" onClick={onRemove}>
+              <Trash2 size={15} /> Remove highlight
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
 }

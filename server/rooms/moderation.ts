@@ -95,9 +95,9 @@ export async function moderate(room: LiveRoom, ctx: ModerationContext, actor: Us
       await room.advanceTurn('skipped', actor);
       return;
     case 'reader.stop': {
-      room.endReason = 'paused';
       const previous = turns.endTurn(s, 'front');
       if (!previous) throw new UserError('Nobody is reading.');
+      room.endReason = 'paused';
       await room.announce(`${actor.displayName} paused ${room.name(previous)}'s turn.`);
       break;
     }

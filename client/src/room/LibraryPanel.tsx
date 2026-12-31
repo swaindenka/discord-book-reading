@@ -9,6 +9,8 @@ import { useToast } from '../components/Toasts';
 import { useSession } from '../session';
 import { cx, formatBytes, progressFraction, progressLabel } from '../util';
 import type { RoomPerspective } from './common';
+import { PlanSection } from './PlanSection';
+import type { TocItem } from '../reader/types';
 import type { RoomApi } from './useRoom';
 
 function progressText(book: BookInfo) {
@@ -58,6 +60,7 @@ function UploadForm({ roomId }: { roomId: string }) {
   const { config } = useSession();
   const toast = useToast();
   const [file, setFile] = useState<File | null>(null);
+  const [converting, setConverting] = useState(false);
   const details = useBookDetails();
   const [progress, setProgress] = useState<number | null>(null);
 
@@ -96,12 +99,12 @@ function UploadForm({ roomId }: { roomId: string }) {
 
   return (
     <form className="form upload-form" onSubmit={submit}>
-      <FileDrop file={file} onFile={choose} maxMb={config.maxUploadMb} />
+      <FileDrop file={file} onFile={choose} onBusy={setConverting} maxMb={config.maxUploadMb} />
       {file && (
         <>
           <BookFields details={details} />
           {progress !== null && <ProgressBar value={progress} />}
-          <button className="btn primary" disabled={progress !== null}>
+          <button className="btn primary" disabled={progress !== null || converting}>
             {progress !== null ? `Uploading ${Math.round(progress * 100)}%` : 'Upload book'}
           </button>
         </>
@@ -110,7 +113,7 @@ function UploadForm({ roomId }: { roomId: string }) {
   );
 }
 
-export function LibraryPanel({ state, view, room }: { state: RoomState; view: RoomPerspective; room: RoomApi }) {
+export function LibraryPanel({ state, view, room, toc }: { state: RoomState; view: RoomPerspective; room: RoomApi; toc: TocItem[] }) {
   const toast = useToast();
   const [editing, setEditing] = useState<string | null>(null);
   const remove = async (book: BookInfo) => {
@@ -192,6 +195,7 @@ export function LibraryPanel({ state, view, room }: { state: RoomState; view: Ro
           })}
         </ul>
       </section>
+      <PlanSection state={state} view={view} room={room} toc={toc} />
       {view.isMod ? (
         <section className="panel-section">
           <h3 className="section-title">Add a book</h3>

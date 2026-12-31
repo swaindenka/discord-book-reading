@@ -19,8 +19,9 @@
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "backup": "tsx server/cli.ts backup",
-    "restore": "tsx server/cli.ts restore"
+    "backup": "node dist/server/server/cli.js backup",
+    "restore": "node dist/server/server/cli.js restore",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
@@ -35,6 +36,7 @@
   },
   "devDependencies": {
     "@discord/embedded-app-sdk": "^2.5.0",
+    "@playwright/test": "^1.63.0",
     "@types/compression": "^1.8.1",
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
@@ -58,6 +60,9 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "@xmldom/xmldom": "^0.9.12"
+    "@xmldom/xmldom": "^0.9.12",
+    "@discord/embedded-app-sdk": {
+      "zod": "^4.6.6"
+    }
   }
 }

@@ -260,3 +260,94 @@
 .highlight-actions .btn.danger {
   height: 32px;
 }
+
+/* Notes, bookmarks and search */
+.hl-note {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+  color: var(--text-soft);
+}
+.highlight-actions .hl-note {
+  max-height: 200px;
+  overflow-y: auto;
+}
+.note-editor {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 6px;
+}
+.popover-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.popover-action:hover {
+  background: var(--surface-3);
+}
+.popover-highlight + .popover-action,
+.popover-action + .dict {
+  border-top: 1px solid var(--border);
+}
+.search-tool {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.search-tool.active {
+  padding-right: 4px;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.search-form {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+}
+.search-form .input {
+  flex: 1;
+  min-width: 0;
+}
+.search-status {
+  min-height: 1.3em;
+  margin: 4px 8px;
+}
+.search-menu .hl-item {
+  width: 100%;
+}
+.search-menu .hl-item.current {
+  background: var(--accent-soft);
+}
+.search-menu mark {
+  border-radius: 2px;
+  background: #ff922b;
+  color: #1d2027;
+}
+.found-box {
+  position: absolute;
+  z-index: 1;
+  border-radius: 2px;
+  background: #ff922b;
+  opacity: 0.45;
+  pointer-events: none;
+}
+.text-page ::highlight(rr-found) {
+  background-color: rgb(255 146 43 / 0.65);
+}
+.menu:has(.hl-menu) {
+  max-width: none;
+}
