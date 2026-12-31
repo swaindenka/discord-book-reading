@@ -1,0 +1,130 @@
+/* ---------- Design tokens ---------- */
+:root {
+  color-scheme: dark;
+  --bg: #121317;
+  --surface: #1a1c21;
+  --surface-2: #22252c;
+  --surface-3: #2c3038;
+  --border: #30343d;
+  --border-strong: #3d424d;
+  --text: #e8eaef;
+  --text-soft: #c4c8d2;
+  --muted: #949aa8;
+  --accent: #6f7dff;
+  --accent-strong: #5a69f5;
+  --accent-soft: rgb(111 125 255 / 0.16);
+  --accent-contrast: #ffffff;
+  --success: #2fb67c;
+  --success-soft: rgb(47 182 124 / 0.16);
+  --warn: #e8a317;
+  --warn-soft: rgb(232 163 23 / 0.16);
+  --danger: #ec5459;
+  --danger-soft: rgb(236 84 89 / 0.15);
+  --shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+  --radius: 10px;
+  --radius-sm: 7px;
+  --header-h: 56px;
+  --sidebar-w: 360px;
+  --font: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-reading: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f3f4f7;
+    --surface: #ffffff;
+    --surface-2: #f5f6f9;
+    --surface-3: #eceef3;
+    --border: #e1e4ea;
+    --border-strong: #cfd3dc;
+    --text: #1d2027;
+    --text-soft: #3a3f4b;
+    --muted: #697080;
+    --accent-soft: rgb(90 105 245 / 0.12);
+    --shadow: 0 10px 30px rgb(25 30 50 / 0.12);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.25;
+}
+
+a {
+  color: var(--accent);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--muted);
+}
+.small {
+  font-size: 0.82rem;
+}
+.block {
+  display: block;
+}
+.center {
+  text-align: center;
+}
+.hidden {
+  visibility: hidden;
+}
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.clamp-1,
+.clamp-2 {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  word-break: break-word;
+}
+.clamp-2 {
+  -webkit-line-clamp: 2;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

@@ -24,6 +24,13 @@ function int(name: string, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
+/** Like `int`, but 0 is allowed (used for "no limit"). */
+function limit(name: string, fallback: number): number {
+  const raw = env(name);
+  const value = Number(raw);
+  return raw !== undefined && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+}
+
 function list(name: string): string[] {
   return (env(name) ?? '')
     .split(/[\s,]+/)
@@ -81,6 +88,13 @@ export const config = {
     guildIds: [...new Set([...list('DISCORD_GUILD_IDS'), ...list('DISCORD_GUILD_ID')])],
     /** Members holding one of these roles in an allowed server are site-wide admins. */
     adminRoleIds: list('DISCORD_ADMIN_ROLE_IDS'),
+    /**
+     * With an allow-list or admin roles, people re-confirm their membership with Discord after
+     * this many hours. That happens in the background and normally needs no click.
+     */
+    recheckHours: int('DISCORD_RECHECK_HOURS', 72),
+    /** Lets the site run inside Discord as an Activity (see docs/discord-activity.md). */
+    activity: discordLogin && bool('DISCORD_ACTIVITY', false),
     apiBase: env('DISCORD_API_BASE') ?? 'https://discord.com/api/v10',
   },
   /** Discord user IDs that are always site admins and can add more admins in the app. */
@@ -98,6 +112,13 @@ export const config = {
   maxUploadMb: int('MAX_UPLOAD_MB', 100),
   maxRoomsPerUser: int('MAX_ROOMS_PER_USER', 10),
   maxBooksPerRoom: int('MAX_BOOKS_PER_ROOM', 25),
+  /** Total size of all books, and per uploader (site admins are exempt from the latter). 0 = no limit. */
+  maxStorageMb: limit('MAX_STORAGE_MB', storageDriver === 'database' ? 4096 : 0),
+  maxStoragePerUserMb: limit('MAX_STORAGE_PER_USER_MB', 1024),
+  /** Local copies of books that live in the database. */
+  cacheMaxMb: int('CACHE_MAX_MB', 1024),
+  /** Discord webhook that gets a message when something breaks on the server. */
+  errorWebhookUrl: env('ERROR_WEBHOOK_URL') ?? '',
   /** Extra webhook URL prefixes besides discord.com (only for testing against a local server). */
   webhookExtraPrefixes: list('WEBHOOK_EXTRA_PREFIXES'),
   clientDir: path.resolve(env('CLIENT_DIR') ?? 'dist/client'),

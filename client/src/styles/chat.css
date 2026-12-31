@@ -1,0 +1,125 @@
+/* ---------- Chat ---------- */
+.chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 8px;
+}
+.chat-empty {
+  margin-top: 40px;
+}
+.chat-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 6px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.chat-day::before,
+.chat-day::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.chat-system {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  color: var(--text-soft);
+}
+.chat-system svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent);
+}
+.chat-system span {
+  flex: 1;
+}
+.chat-system time {
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+.chat-message {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  padding: 6px 8px;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+}
+.chat-message.grouped {
+  margin-top: 0;
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+.chat-message:hover {
+  background: var(--surface-2);
+}
+.chat-message.mentioned {
+  background: var(--warn-soft);
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+.chat-gutter-time {
+  width: 32px;
+  flex: none;
+  font-size: 0.62rem;
+  text-align: center;
+  padding-top: 3px;
+  visibility: hidden;
+}
+.chat-message:hover .chat-gutter-time {
+  visibility: visible;
+}
+.chat-content {
+  flex: 1;
+  min-width: 0;
+}
+.chat-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.chat-meta strong {
+  font-size: 0.88rem;
+}
+.chat-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  color: var(--text-soft);
+}
+.chat-delete {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  opacity: 0;
+}
+.chat-message:hover .chat-delete,
+.chat-delete:focus-visible {
+  opacity: 1;
+}
+.chat-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid var(--border);
+}
+.chat-input {
+  resize: none;
+  max-height: 140px;
+  field-sizing: content;
+}

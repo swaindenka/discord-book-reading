@@ -1,6 +1,9 @@
 import type { Auth } from './auth.js';
 import type { Database } from './db.js';
-import { channel, UserError, type AppSocket, type IO, type LiveRoom, type RoomManager } from './rooms.js';
+import type { ErrorLog } from './errors.js';
+import { moderate } from './rooms/moderation.js';
+import type { RoomContext } from './rooms/common.js';
+import { channel, UserError, type AppSocket, type IO, type LiveRoom, type RoomManager } from './rooms/index.js';
 import { LIMITS, type AckResult } from '../shared/types.js';
 
 interface SocketDeps {
@@ -8,6 +11,8 @@ interface SocketDeps {
   auth: Auth;
   db: Database;
   rooms: RoomManager;
+  errors: ErrorLog;
+  context: Omit<RoomContext, 'onUnload'>;
 }
 
 type AnyAck = (result: AckResult<object>) => void;
@@ -17,7 +22,7 @@ function clamp01(value: unknown): number | null {
   return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
 }
 
-export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
+export function setupSockets({ io, auth, db, rooms, errors, context }: SocketDeps) {
   io.use(async (socket, next) => {
     try {
       const user = await auth.userFromRequest(socket.request);
@@ -33,6 +38,9 @@ export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
   io.on('connection', (socket: AppSocket) => {
     const user = socket.data.user;
     let lastCue = 0;
+    let lastSelection = 0;
+    /** Raised by every join and leave, so a slow join can tell that it has been overtaken. */
+    let visit = 0;
 
     /** Runs a handler and reports success or a readable error through the ack callback. */
     const handle =
@@ -44,10 +52,25 @@ export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
           const result = await fn(...(args as A));
           ack({ ok: true, ...(result ?? {}) });
         } catch (err) {
-          if (!(err instanceof UserError)) console.error(`[socket] ${user.id}:`, err);
-          ack({ ok: false, error: err instanceof UserError ? err.message : 'Something went wrong. Please try again.' });
+          if (err instanceof UserError) return ack({ ok: false, error: err.message, code: err.code });
+          errors.record('socket', err);
+          ack({ ok: false, error: 'Something went wrong. Please try again.' });
         }
       };
+
+    /**
+     * For events without a reply. Whatever a client sends, a failing handler must never
+     * take the server down, so everything is caught here.
+     */
+    const cue = (fn: (room: LiveRoom, payload: Record<string, unknown>) => void | Promise<void>) => async (payload: unknown) => {
+      try {
+        const room = socket.data.roomId ? await rooms.get(socket.data.roomId) : null;
+        if (!room || room.deleted || !payload || typeof payload !== 'object') return;
+        await fn(room, payload as Record<string, unknown>);
+      } catch (err) {
+        errors.record('socket', err);
+      }
+    };
 
     const currentRoom = async (): Promise<LiveRoom> => {
       const roomId = socket.data.roomId;
@@ -57,24 +80,32 @@ export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
     };
 
     const leaveCurrent = async () => {
+      visit += 1;
       const roomId = socket.data.roomId;
       if (!roomId) return;
-      const room = await rooms.get(roomId);
-      room?.leave(socket);
       socket.data.roomId = null;
+      try {
+        (await rooms.get(roomId))?.leave(socket);
+      } catch (err) {
+        errors.record('socket', err);
+      }
     };
 
     socket.on(
       'room:join',
-      handle(async (payload: { roomId?: unknown }) => {
+      handle(async (payload: { roomId?: unknown; invite?: unknown }) => {
         const roomId = typeof payload?.roomId === 'string' ? payload.roomId : '';
         if (socket.data.roomId && socket.data.roomId !== roomId) await leaveCurrent();
+        const thisVisit = ++visit;
         const room = roomId ? await rooms.get(roomId) : null;
         if (!room || room.deleted) throw new UserError('This room does not exist (anymore).');
-        await room.join(socket);
+        // The room may have taken a moment to load; the person may be gone by now.
+        if (visit !== thisVisit) throw new UserError('You left before the room was ready.');
+        room.admit(user, payload?.invite);
+        room.join(socket);
         const [messages, highlights] = await Promise.all([
           db.recentMessages(room.id, LIMITS.chatHistory),
-          room.highlightsFor(room.record.activeBookId),
+          room.highlights.list(room.record.activeBookId),
         ]);
         return { state: room.snapshot(), messages, highlights };
       }),
@@ -114,51 +145,64 @@ export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
     );
 
     // Live cues (pointer / highlight) are fire-and-forget and may be dropped under load.
-    socket.on('pointer', async (payload) => {
-      const now = Date.now();
-      if (now - lastCue < 30) return;
-      lastCue = now;
-      const room = socket.data.roomId ? await rooms.get(socket.data.roomId) : null;
-      if (!room || !room.canControl(user.id) || room.activeBook?.id !== payload?.bookId) return;
-      const page = Number(payload.page);
-      if (!Number.isInteger(page) || page < 1) return;
-      const x = payload.x === null ? null : clamp01(payload.x);
-      const y = payload.y === null ? null : clamp01(payload.y);
-      socket.to(channel(room.id)).volatile.emit('pointer', { userId: user.id, bookId: payload.bookId, page, x, y });
-    });
+    socket.on(
+      'pointer',
+      cue((room, payload) => {
+        const now = Date.now();
+        if (now - lastCue < 30) return;
+        lastCue = now;
+        const bookId = room.activeBook?.id;
+        const page = Number(payload.page);
+        if (!bookId || payload.bookId !== bookId || !room.canControl(user.id) || !Number.isInteger(page) || page < 1) return;
+        const x = payload.x === null ? null : clamp01(payload.x);
+        const y = payload.y === null ? null : clamp01(payload.y);
+        socket.to(channel(room.id)).volatile.emit('pointer', { userId: user.id, bookId, page, x, y });
+      }),
+    );
 
-    socket.on('selection', async (payload) => {
-      const room = socket.data.roomId ? await rooms.get(socket.data.roomId) : null;
-      if (!room || !room.canControl(user.id) || room.activeBook?.id !== payload?.bookId) return;
-      const cfiRange = payload.cfiRange;
-      if (cfiRange !== null && (typeof cfiRange !== 'string' || !cfiRange.startsWith('epubcfi(') || cfiRange.length > 2000)) {
-        return;
-      }
-      socket.to(channel(room.id)).emit('selection', { userId: user.id, bookId: payload.bookId, cfiRange });
-    });
+    socket.on(
+      'selection',
+      cue((room, payload) => {
+        const bookId = room.activeBook?.id;
+        const { cfiRange } = payload;
+        if (!bookId || payload.bookId !== bookId || !room.canControl(user.id)) return;
+        if (cfiRange !== null) {
+          if (typeof cfiRange !== 'string' || !cfiRange.startsWith('epubcfi(') || cfiRange.length > 2000) return;
+          const now = Date.now();
+          if (now - lastSelection < 50) return;
+          lastSelection = now;
+        }
+        socket.to(channel(room.id)).emit('selection', { userId: user.id, bookId, cfiRange });
+      }),
+    );
 
     socket.on(
       'highlight:add',
       handle(async (payload: Record<string, unknown>) => ({
-        highlight: await (await currentRoom()).addHighlight(user, payload),
+        highlight: await (await currentRoom()).highlights.add(user, payload),
       })),
     );
     socket.on(
       'highlight:remove',
-      handle(async (payload: { id?: unknown }) => (await currentRoom()).removeHighlight(user, payload?.id)),
+      handle(async (payload: { id?: unknown }) => (await currentRoom()).highlights.remove(user, payload?.id)),
+    );
+    socket.on(
+      'highlight:note',
+      handle(async (payload: { id?: unknown; note?: unknown }) => (await currentRoom()).highlights.setNote(user, payload?.id, payload?.note)),
     );
 
-    socket.on('reaction', async (payload) => {
-      const room = socket.data.roomId ? await rooms.get(socket.data.roomId) : null;
-      const emoji = room?.react(user, payload?.emoji);
-      if (!room || !emoji) return;
-      io.to(channel(room.id)).emit('reaction', { userId: user.id, name: user.displayName, emoji });
-    });
+    socket.on(
+      'reaction',
+      cue((room, payload) => {
+        const emoji = room.react(user, payload.emoji);
+        if (emoji) io.to(channel(room.id)).emit('reaction', { userId: user.id, name: user.displayName, emoji });
+      }),
+    );
 
-    socket.on('book:pages', async (payload) => {
-      const room = socket.data.roomId ? await rooms.get(socket.data.roomId) : null;
-      await room?.setPageCount(user, payload?.bookId, payload?.pageCount).catch(() => {});
-    });
+    socket.on(
+      'book:pages',
+      cue((room, payload) => room.setPageCount(user, payload.bookId, payload.pageCount)),
+    );
 
     socket.on(
       'stats:get',
@@ -168,16 +212,37 @@ export function setupSockets({ io, auth, db, rooms }: SocketDeps) {
     );
 
     socket.on(
+      'attendance:get',
+      handle(async () => ({ attendance: await (await currentRoom()).attendance() })),
+    );
+    socket.on(
+      'invite:get',
+      handle(async () => ({ code: (await currentRoom()).inviteFor(user) })),
+    );
+
+    socket.on(
       'chat:send',
-      handle(async (payload: { body?: unknown }) => (await currentRoom()).chat(user, payload?.body)),
+      handle(async (payload: { body?: unknown; replyTo?: unknown }) =>
+        (await currentRoom()).chat.send(user, payload?.body, payload?.replyTo),
+      ),
+    );
+    socket.on(
+      'chat:edit',
+      handle(async (payload: { messageId?: unknown; body?: unknown }) =>
+        (await currentRoom()).chat.edit(user, payload?.messageId, payload?.body),
+      ),
+    );
+    socket.on(
+      'chat:older',
+      handle(async (payload: { before?: unknown }) => (await currentRoom()).chat.older(payload?.before)),
     );
     socket.on(
       'chat:delete',
-      handle(async (payload: { messageId?: unknown }) => (await currentRoom()).deleteMessage(user, payload?.messageId)),
+      handle(async (payload: { messageId?: unknown }) => (await currentRoom()).chat.delete(user, payload?.messageId)),
     );
     socket.on(
       'mod:action',
-      handle(async (action) => (await currentRoom()).moderate(user, action as never)),
+      handle(async (action) => moderate(await currentRoom(), context, user, action as never)),
     );
 
     socket.on('disconnect', () => void leaveCurrent());

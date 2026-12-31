@@ -4,7 +4,7 @@ import { App } from './App';
 import { SessionProvider } from './session';
 import { ToastProvider } from './components/Toasts';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import './styles.css';
+import './styles/index.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

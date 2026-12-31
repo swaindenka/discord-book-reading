@@ -34,6 +34,14 @@ export const LIMITS = {
   bookTitle: 120,
   chatMessage: 1000,
   chatHistory: 150,
+  /** Messages fetched per "load older" click. */
+  chatPage: 100,
+  highlightNote: 500,
+  bookmarkNote: 1000,
+  bookmarkQuote: 500,
+  bookmarksPerBook: 300,
+  planItems: 60,
+  planLabel: 120,
 } as const;
 
 /** Where the group currently is inside a book. */
@@ -118,6 +126,21 @@ export interface RoomSettings {
   notifyTurns: boolean;
   /** @mention the next reader on Discord so they get a ping. */
   pingReaders: boolean;
+  /** Hidden from the room list; people need the invite link to get in. */
+  private: boolean;
+  /** Chapter-by-chapter reading schedule. */
+  plan: PlanItem[];
+}
+
+/** One line of the reading schedule: what to have read (or read together) by when. */
+export interface PlanItem {
+  id: string;
+  /** Book this belongs to, or null for the whole room. */
+  bookId: string | null;
+  label: string;
+  /** ms since epoch */
+  at: number;
+  done: boolean;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
@@ -130,6 +153,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   notifyStart: true,
   notifyTurns: true,
   pingReaders: true,
+  private: false,
+  plan: [],
 };
 
 export const REACTIONS = ['👏', '❤️', '😂', '😮', '😢', '🔥'] as const;
@@ -153,6 +178,22 @@ export interface ReaderStat {
   lastReadAt: number | null;
 }
 
+/** How often someone was around while the group was reading. */
+export interface AttendanceStat {
+  userId: string;
+  name: string;
+  avatarUrl: string | null;
+  sessions: number;
+  /** Seconds present while someone was reading. */
+  seconds: number;
+}
+
+export interface Attendance {
+  /** Reading sessions held in this room so far. */
+  sessions: number;
+  people: AttendanceStat[];
+}
+
 export interface RoomState {
   id: string;
   name: string;
@@ -166,6 +207,8 @@ export interface RoomState {
   reader: (MemberInfo & { since: number }) | null;
   moderators: string[];
   banned: { id: string; name: string }[];
+  /** Private rooms: people who joined through the invite link. Empty for open rooms. */
+  guests: { id: string; name: string }[];
   books: BookInfo[];
   activeBookId: string | null;
   position: Position | null;
@@ -189,7 +232,15 @@ export interface RoomSummary {
   online: { name: string; avatarUrl: string | null }[];
   readerName: string | null;
   queueLength: number;
+  private: boolean;
   createdAt: number;
+}
+
+/** The message a chat message replies to. `authorName` is null once that message was deleted. */
+export interface ChatQuote {
+  id: string;
+  authorName: string | null;
+  excerpt: string;
 }
 
 export interface ChatMessage {
@@ -200,6 +251,8 @@ export interface ChatMessage {
   authorAvatar: string | null;
   body: string;
   createdAt: number;
+  replyTo: ChatQuote | null;
+  editedAt: number | null;
 }
 
 export interface PointerEvent {
@@ -245,8 +298,23 @@ export interface BookHighlight {
   text: string;
   /** "Page 12" or the chapter name. */
   label: string;
+  /** A moderator's comment on the highlight; may be empty. */
+  note: string;
   createdBy: string;
   createdByName: string;
+  createdAt: number;
+}
+
+/** A personal bookmark. Only its owner ever sees it. */
+export interface Bookmark {
+  id: string;
+  bookId: string;
+  position: Position;
+  /** "Page 12" or the chapter name. */
+  label: string;
+  /** Text that was selected when saving, if any. */
+  quote: string;
+  note: string;
   createdAt: number;
 }
 
@@ -280,6 +348,20 @@ export interface AppConfig {
   maxUploadMb: number;
   /** Which dictionary answers word look-ups first, or null when look-ups are off. */
   dictionary: 'oxford' | 'builtin' | null;
+  /** Public address of the site, for links that are shared outside it. */
+  publicUrl: string;
+  /** Discord application ID when the site may run as a Discord Activity, else null. */
+  activityClientId: string | null;
+}
+
+/** What site admins see about the server's health. */
+export interface AdminStatus {
+  storageUsed: number;
+  /** Bytes; null = no limit. */
+  storageLimit: number | null;
+  rooms: number;
+  books: number;
+  errors: { id: string; source: string; message: string; detail: string; count: number; lastAt: number }[];
 }
 
 export type ModAction =
@@ -302,14 +384,18 @@ export type ModAction =
   | { type: 'book.update'; bookId: string; title: string; author: string }
   | { type: 'queue.fair' }
   | { type: 'webhook.set'; url: string }
-  | { type: 'webhook.test' };
+  | { type: 'webhook.test' }
+  | { type: 'owner.transfer'; userId: string }
+  | { type: 'guest.remove'; userId: string }
+  | { type: 'invite.reset' }
+  | { type: 'plan.set'; plan: PlanItem[] };
 
-export type AckResult<T extends object = object> = ({ ok: true } & T) | { ok: false; error: string };
+export type AckResult<T extends object = object> = ({ ok: true } & T) | { ok: false; error: string; code?: string };
 export type Ack<T extends object = object> = (result: AckResult<T>) => void;
 
 export interface ClientToServerEvents {
   'room:join': (
-    payload: { roomId: string },
+    payload: { roomId: string; invite?: string },
     ack: Ack<{ state: RoomState; messages: ChatMessage[]; highlights: BookHighlight[] }>,
   ) => void;
   'room:leave': () => void;
@@ -325,13 +411,20 @@ export interface ClientToServerEvents {
   /** Reports how many pages a page-based book has, once a reader has opened it. */
   'book:pages': (payload: { bookId: string; pageCount: number }) => void;
   'stats:get': (payload: { scope: 'book' | 'room' }, ack: Ack<{ stats: ReaderStat[] }>) => void;
+  'attendance:get': (ack: Ack<{ attendance: Attendance }>) => void;
+  /** The invite code of a private room (moderators only); null for open rooms. */
+  'invite:get': (ack: Ack<{ code: string | null }>) => void;
   selection: (payload: Omit<SelectionCue, 'userId'>) => void;
   'highlight:add': (
     payload: { bookId: string; color: HighlightColor; anchor: HighlightAnchor; text: string; label: string },
     ack: Ack<{ highlight: BookHighlight }>,
   ) => void;
   'highlight:remove': (payload: { id: string }, ack: Ack) => void;
-  'chat:send': (payload: { body: string }, ack: Ack) => void;
+  'highlight:note': (payload: { id: string; note: string }, ack: Ack) => void;
+  'chat:send': (payload: { body: string; replyTo?: string }, ack: Ack) => void;
+  'chat:edit': (payload: { messageId: string; body: string }, ack: Ack) => void;
+  /** Messages before the given one, oldest first. */
+  'chat:older': (payload: { before: string }, ack: Ack<{ messages: ChatMessage[]; more: boolean }>) => void;
   'chat:delete': (payload: { messageId: string }, ack: Ack) => void;
   'mod:action': (action: ModAction, ack: Ack) => void;
 }
@@ -346,7 +439,9 @@ export interface ServerToClientEvents {
   selection: (payload: SelectionCue) => void;
   'highlights:set': (payload: { bookId: string; highlights: BookHighlight[] }) => void;
   'highlight:added': (highlight: BookHighlight) => void;
+  'highlight:updated': (highlight: BookHighlight) => void;
   'highlight:removed': (payload: { id: string; bookId: string }) => void;
   'chat:message': (message: ChatMessage) => void;
+  'chat:edited': (payload: { id: string; body: string; editedAt: number }) => void;
   'chat:deleted': (payload: { id: string }) => void;
 }
